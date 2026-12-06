@@ -464,6 +464,28 @@ class AppContext private constructor(
             cancelJob = { id -> cancelJob(id) },
         )
 
+    /** The people, places and events extracted from a collection's text units. */
+    val entityStore: infoscry.storage.EntityStore by lazy { infoscry.storage.EntityStore(database) }
+
+    /** The text units an entity extraction reads. */
+    val entityUnits: infoscry.entity.EntityUnitSource by lazy {
+        infoscry.entity.StoredEntityUnitSource(documents, content, ocrOperations)
+    }
+
+    /** Starts, follows and stops a collection's people, places and events extraction. */
+    val entityExtractionService: infoscry.entity.EntityExtractionService by lazy {
+        infoscry.entity.EntityExtractionService(
+            collections = collectionService,
+            jobs = jobs,
+            mutations = mutations,
+            store = entityStore,
+            source = entityUnits,
+            profiles = { id -> llm.findById(id) },
+            startRequests = startRequests,
+            cancelJob = { id -> cancelJob(id) },
+        )
+    }
+
     /** A collection's glossary: names with the same meaning, for search and for Ask and Investigate. */
     val glossaryService: GlossaryService = GlossaryService(
         store = GlossaryStore(database),

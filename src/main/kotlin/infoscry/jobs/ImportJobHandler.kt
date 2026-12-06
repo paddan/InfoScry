@@ -859,6 +859,13 @@ class ImportJobHandler internal constructor(
                         JobType.IMAGE_RESCAN to ImageRescanJobHandler(context.documents) { collectionId, documentId, mode, requestId ->
                             context.rescanService.startImageRescan(collectionId, documentId, mode, requestId)
                         },
+                        JobType.ENTITY_EXTRACTION to EntityExtractionJobHandler(
+                            service = { context.entityExtractionService },
+                            store = context.entityStore,
+                            source = context.entityUnits,
+                            profiles = { id -> context.llm.findById(id) },
+                            language = { id -> context.collections.get(id)?.ocrLanguages ?: "" },
+                        ),
                         JobType.CORRECTIONS to CorrectionJobHandler(
                             revisions = context.revisions,
                             documents = context.documents,

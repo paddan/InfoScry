@@ -81,9 +81,11 @@ class EntityStore(private val database: Database) {
         database.transaction { connection ->
             val now = Instants.now()
             upsertDone(connection, key, profileId, model, answerJson, now)
-            val touched = retire(connection, key.unitId, key.textSha256 to key.schemaVersion)
+            val answerSha = sha256(answerJson)
+            val mentionIds = answer.mentions.associate { it.position to claimId(key, answerSha, "m", it.position) }
+            val relationIds = answer.relations.map { claimId(key, answerSha, "r", it.position) }
+            val touched = retire(connection, key.unitId, key.textSha256 to key.schemaVersion, mentionIds.values.toSet() + relationIds)
 
-            val mentionIds = answer.mentions.associate { it.position to claimId(key, "m", it.position) }
             var proposals = 0
             var mentionCount = 0
             for (mention in answer.mentions) {
@@ -101,7 +103,7 @@ class EntityStore(private val database: Database) {
             for (relation in answer.relations) {
                 val subject = mentionIds[relation.subject] ?: continue
                 val obj = mentionIds[relation.obj] ?: continue
-                insertRelation(connection, key, claimId(key, "r", relation.position), relation.position, subject, obj, relation.label, relation.excerpt, relation.time, now)
+                insertRelation(connection, key, claimId(key, answerSha, "r", relation.position), relation.position, subject, obj, relation.label, relation.excerpt, relation.time, now)
                 relationCount++
             }
             removeOrphans(connection, key.collectionId, touched)
@@ -111,8 +113,20 @@ class EntityStore(private val database: Database) {
     /** A unit that no longer exists: its unreviewed claims go, its reviewed ones become `OUTDATED`. */
     fun retireUnit(collectionId: CollectionId, unitId: ContentUnitId) {
         database.transaction { connection ->
-            val touched = retire(connection, unitId, keep = null)
+            val touched = retire(connection, unitId, keep = null, keepIds = emptySet())
             removeOrphans(connection, collectionId, touched)
+        }
+    }
+
+    /** The text hashes the unit's current (not outdated) claims were made from. */
+    fun claimHashes(unitId: ContentUnitId): Set<String> = database.read { connection ->
+        connection.prepareStatement(
+            "SELECT text_sha256 FROM entity_mentions WHERE unit_id = ? AND status <> 'OUTDATED' " +
+                "UNION SELECT text_sha256 FROM entity_relations WHERE unit_id = ? AND status <> 'OUTDATED'",
+        ).use { statement ->
+            statement.setString(1, unitId.value)
+            statement.setString(2, unitId.value)
+            statement.executeQuery().use { rows -> buildSet { while (rows.next()) add(rows.getString(1)) } }
         }
     }
 
@@ -161,33 +175,46 @@ class EntityStore(private val database: Database) {
     }
 
     /**
-     * Retires the claims of [unitId] other than those of [keep] (all of them when null): unreviewed ones are
-     * deleted, reviewed ones become `OUTDATED`. An unreviewed mention a kept relation still points at is
-     * outdated rather than deleted, so the relation keeps both ends. Returns the entities that lost mentions.
+     * Retires the claims of [unitId] that the new answer does not hold ([keepIds]): unreviewed ones are deleted,
+     * reviewed ones from another text than [keep] (every text when null) become `OUTDATED`, and reviewed ones of
+     * the same text stay as they are. An unreviewed mention a remaining relation still points at is outdated
+     * rather than deleted, so the relation keeps both ends. Returns the entities that lost mentions.
      */
-    private fun retire(connection: Connection, unitId: ContentUnitId, keep: Pair<String, Int>?): Set<String> {
-        val other = if (keep == null) "unit_id = ?" else "unit_id = ? AND NOT (text_sha256 = ? AND schema_version = ?)"
-        fun PreparedStatement.bindOther(): PreparedStatement {
-            setString(1, unitId.value)
-            if (keep != null) {
-                setString(2, keep.first)
-                setInt(3, keep.second)
+    private fun retire(connection: Connection, unitId: ContentUnitId, keep: Pair<String, Int>?, keepIds: Set<String>): Set<String> {
+        val otherText = if (keep == null) "TRUE" else "NOT (text_sha256 = ? AND schema_version = ?)"
+        val kept = connection.createArrayOf("text", keepIds.toTypedArray())
+        fun PreparedStatement.bindUnit(withText: Boolean, withIds: Boolean): PreparedStatement {
+            var index = 1
+            setString(index++, unitId.value)
+            if (withText && keep != null) {
+                setString(index++, keep.first)
+                setInt(index++, keep.second)
             }
+            if (withIds) setArray(index, kept)
             return this
         }
-        connection.prepareStatement("DELETE FROM entity_relations WHERE $other AND status = 'UNREVIEWED'").use { it.bindOther().executeUpdate() }
         connection.prepareStatement(
-            "UPDATE entity_relations SET status = 'OUTDATED' WHERE $other AND status IN ('CONFIRMED', 'CORRECTED')",
-        ).use { it.bindOther().executeUpdate() }
+            "DELETE FROM entity_relations WHERE unit_id = ? AND status = 'UNREVIEWED' AND id <> ALL (?)",
+        ).use { it.bindUnit(withText = false, withIds = true).executeUpdate() }
         connection.prepareStatement(
-            "UPDATE entity_mentions SET status = 'OUTDATED' WHERE $other AND (status IN ('CONFIRMED', 'CORRECTED') OR " +
-                "(status = 'UNREVIEWED' AND EXISTS (SELECT 1 FROM entity_relations r WHERE r.subject_mention_id = entity_mentions.id " +
-                "OR r.object_mention_id = entity_mentions.id)))",
-        ).use { it.bindOther().executeUpdate() }
-        val touched = connection.prepareStatement("SELECT DISTINCT entity_id FROM entity_mentions WHERE $other AND status = 'UNREVIEWED'").use { statement ->
-            statement.bindOther().executeQuery().use { rows -> buildSet { while (rows.next()) add(rows.getString(1)) } }
+            "UPDATE entity_relations SET status = 'OUTDATED' WHERE unit_id = ? AND $otherText AND status IN ('CONFIRMED', 'CORRECTED')",
+        ).use { it.bindUnit(withText = true, withIds = false).executeUpdate() }
+        connection.prepareStatement(
+            "UPDATE entity_mentions SET status = 'OUTDATED' WHERE unit_id = ? AND $otherText AND status IN ('CONFIRMED', 'CORRECTED')",
+        ).use { it.bindUnit(withText = true, withIds = false).executeUpdate() }
+        connection.prepareStatement(
+            "UPDATE entity_mentions SET status = 'OUTDATED' WHERE unit_id = ? AND status = 'UNREVIEWED' AND id <> ALL (?) AND " +
+                "EXISTS (SELECT 1 FROM entity_relations r WHERE r.subject_mention_id = entity_mentions.id " +
+                "OR r.object_mention_id = entity_mentions.id)",
+        ).use { it.bindUnit(withText = false, withIds = true).executeUpdate() }
+        val touched = connection.prepareStatement(
+            "SELECT DISTINCT entity_id FROM entity_mentions WHERE unit_id = ? AND status = 'UNREVIEWED' AND id <> ALL (?)",
+        ).use { statement ->
+            statement.bindUnit(withText = false, withIds = true).executeQuery().use { rows -> buildSet { while (rows.next()) add(rows.getString(1)) } }
         }
-        connection.prepareStatement("DELETE FROM entity_mentions WHERE $other AND status = 'UNREVIEWED'").use { it.bindOther().executeUpdate() }
+        connection.prepareStatement(
+            "DELETE FROM entity_mentions WHERE unit_id = ? AND status = 'UNREVIEWED' AND id <> ALL (?)",
+        ).use { it.bindUnit(withText = false, withIds = true).executeUpdate() }
         return touched
     }
 
@@ -402,8 +429,12 @@ class EntityStore(private val database: Database) {
     companion object {
         private val NAMESPACE: UUID = UUID.fromString("6f1d2c44-8b0e-4f7a-9c3e-1d5a7b9e2f60")
 
-        fun claimId(key: UnitKey, kind: String, position: Int): String =
-            uuidV5("${key.unitId.value}|${key.textSha256}|${key.schemaVersion}|$kind|$position")
+        /** A claim's id: the same answer for the same unit text always gives the same ids, another answer new ones. */
+        fun claimId(key: UnitKey, answerSha256: String, kind: String, position: Int): String =
+            uuidV5("${key.unitId.value}|${key.textSha256}|${key.schemaVersion}|$answerSha256|$kind|$position")
+
+        fun sha256(text: String): String =
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
         /** The order a proposal stores its pair in: by code point, as the table's `COLLATE "C"` check compares. */
         fun canonicalPair(first: String, second: String): Pair<String, String> =
