@@ -112,7 +112,8 @@ interface LlmCompletionClient {
     suspend fun complete(request: LlmRequest): LlmCompletion
 }
 
-data class LlmCompletion(val text: String, val usage: TokenUsage = TokenUsage(0, 0))
+/** One non-streamed answer; [truncated] is true when the provider stopped it at the output limit. */
+data class LlmCompletion(val text: String, val usage: TokenUsage = TokenUsage(0, 0), val truncated: Boolean = false)
 
 /**
  * A provider call failed.

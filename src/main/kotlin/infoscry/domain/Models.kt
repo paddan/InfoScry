@@ -252,6 +252,13 @@ enum class JobType {
      * `RESCAN` operation; this job only admits them.
      */
     IMAGE_RESCAN,
+
+    /**
+     * Reads the text units of a collection (or of the documents an import or rescan just read) with an LLM and
+     * stores the people, organizations, places, events and relations they name as reviewable claims. It never
+     * changes a document's text or its search rows, and it runs in a lane of its own so it never delays imports.
+     */
+    ENTITY_EXTRACTION,
 }
 
 /**

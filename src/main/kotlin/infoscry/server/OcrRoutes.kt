@@ -39,6 +39,8 @@ data class RescanPreviewRequest(
 data class AdmitRescanRequest(
     val previewId: String,
     val requestId: String,
+    /** People, places and events extraction to start once the rescan has published; absent starts none. */
+    val entityExtraction: EntityChoice? = null,
 )
 
 /** What the rescan that produced a revision was configured with, when an operation recorded it. */
@@ -216,12 +218,16 @@ fun Routing.configureOcrRescanRoutes(context: AppContext) {
                 if (request.previewId.isBlank() || request.requestId.isBlank()) {
                     throw BadRequestException("a rescan needs both the preview it was shown and a request id")
                 }
+                context.requireEntityChoice(request.entityExtraction)
                 val operation = context.rescanService.admitRescan(
                     collectionId = collectionId,
                     documentId = documentId,
                     previewId = request.previewId,
                     requestId = request.requestId,
                 )
+                request.entityExtraction?.let { choice ->
+                    context.entityStore.recordFollowup(operation.operationId, collectionId, choice.profileId, choice.approvedUnits)
+                }
                 call.respondJson(HttpStatusCode.Accepted, operation)
             }
         }

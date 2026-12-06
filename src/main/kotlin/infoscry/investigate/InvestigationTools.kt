@@ -10,6 +10,11 @@ import infoscry.domain.Document
 import infoscry.domain.DocumentId
 import infoscry.domain.DocumentStatus
 import infoscry.domain.SourceLocation
+import infoscry.entity.EntityGoneException
+import infoscry.entity.EntityId
+import infoscry.entity.EntityLine
+import infoscry.entity.EntityReadService
+import infoscry.entity.EntityType
 import infoscry.llm.ToolDefinition
 import infoscry.search.SearchFilters
 import infoscry.search.SearchMode
@@ -82,6 +87,11 @@ class InvestigationTools(
      * Renders units whose page has a structure as Markdown; null sends every unit's own text, as before.
      */
     private val structured: StructuredEvidenceSource? = null,
+    /**
+     * Extracted people, places and events. Its three tools are offered only when the collection has a finished
+     * extraction, and their results are pointers: they never carry evidence, so nothing they say can be cited.
+     */
+    private val entities: EntityReadService? = null,
 ) {
     constructor(
         collectionId: CollectionId,
@@ -91,7 +101,8 @@ class InvestigationTools(
         maxResultBytes: Int = DEFAULT_MAX_RESULT_BYTES,
         activeRevisionId: (DocumentId) -> String? = { null },
         structured: StructuredEvidenceSource? = null,
-    ) : this(collectionId, InvestigationSearch(search::search), content, documents, maxResultBytes, activeRevisionId, structured)
+        entities: EntityReadService? = null,
+    ) : this(collectionId, InvestigationSearch(search::search), content, documents, maxResultBytes, activeRevisionId, structured, entities)
 
     init {
         require(maxResultBytes > 0) { "maxResultBytes must be positive, was $maxResultBytes" }
@@ -104,7 +115,15 @@ class InvestigationTools(
         ToolDefinition(TOOL_DOCUMENT_STRUCTURE, DOCUMENT_STRUCTURE_DESCRIPTION, DOCUMENT_ID_SCHEMA),
         ToolDefinition(TOOL_READ_UNIT, READ_UNIT_DESCRIPTION, UNIT_ID_SCHEMA),
         ToolDefinition(TOOL_READ_ADJACENT, READ_ADJACENT_DESCRIPTION, ADJACENT_SCHEMA),
-    )
+    ) + if (entities?.available(collectionId) == true) {
+        listOf(
+            ToolDefinition(TOOL_FIND_ENTITIES, FIND_ENTITIES_DESCRIPTION, FIND_ENTITIES_SCHEMA),
+            ToolDefinition(TOOL_ENTITY_PROFILE, ENTITY_PROFILE_DESCRIPTION, ENTITY_PROFILE_SCHEMA),
+            ToolDefinition(TOOL_ENTITY_CONNECTIONS, ENTITY_CONNECTIONS_DESCRIPTION, ENTITY_CONNECTIONS_SCHEMA),
+        )
+    } else {
+        emptyList()
+    }
 
     fun execute(name: String, argumentsJson: String): ToolResult {
         var nextId = 0
@@ -117,8 +136,99 @@ class InvestigationTools(
         TOOL_DOCUMENT_STRUCTURE -> documentStructure(argumentsJson)
         TOOL_READ_UNIT -> readUnit(argumentsJson, nextEvidenceId)
         TOOL_READ_ADJACENT -> readAdjacent(argumentsJson, nextEvidenceId)
+        TOOL_FIND_ENTITIES, TOOL_ENTITY_PROFILE, TOOL_ENTITY_CONNECTIONS -> {
+            val graph = entities?.takeIf { it.available(collectionId) }
+            when {
+                graph == null -> ToolResult.Failure(CODE_UNKNOWN_TOOL, "no tool named '$name'")
+                name == TOOL_FIND_ENTITIES -> findEntities(graph, argumentsJson)
+                name == TOOL_ENTITY_PROFILE -> entityProfile(graph, argumentsJson)
+                else -> entityConnections(graph, argumentsJson)
+            }
+        }
         else -> ToolResult.Failure(CODE_UNKNOWN_TOOL, "no tool named '$name'")
     }
+
+    private fun findEntities(graph: EntityReadService, argumentsJson: String): ToolResult = parse<FindEntitiesArgs>(argumentsJson) { args ->
+        val type = args.type?.takeUnless(String::isBlank)?.let { EntityType.valueOf(it.uppercase(Locale.ROOT)) }
+        val limit = (args.limit ?: DEFAULT_ENTITY_LIMIT).coerceIn(1, MAX_ENTITY_LIMIT)
+        val rows = graph.list(collectionId, type, args.name, args.reviewedOnly ?: false, 0, limit).rows
+            .map { FoundEntity(it.id, it.type.name, it.displayName, it.mentions, it.documents, it.toReview) }
+            .toMutableList()
+        boundedGraph(listOf(rows)) { JSON.encodeToString(rows) }
+    }
+
+    private fun entityProfile(graph: EntityReadService, argumentsJson: String): ToolResult = parse<EntityProfileArgs>(argumentsJson) { args ->
+        val profile = lookup { graph.entity(collectionId, EntityId(args.entityId), args.reviewedOnly ?: false) }
+            ?: return ToolResult.Failure(CODE_NOT_FOUND, "the requested entity is not in this collection")
+        val limit = (args.limit ?: DEFAULT_LINE_LIMIT).coerceIn(1, MAX_LINE_LIMIT)
+        val lines = (profile.timeline + profile.mentions.flatMap { it.lines }).take(limit).map(::graphLine).toMutableList()
+        val connections = profile.connections.take(MAX_CONNECTIONS)
+            .map { ConnectionPayload(it.entityId, escape(it.name), it.labels.map(::escape), it.sources) }
+            .toMutableList()
+        boundedGraph(listOf(lines, connections)) {
+            JSON.encodeToString(
+                ProfilePayload(
+                    profile.id, profile.type.name, escape(profile.displayName), profile.names.map(::escape),
+                    profile.mentionCount, profile.documentCount, connections, lines,
+                ),
+            )
+        }
+    }
+
+    private fun entityConnections(graph: EntityReadService, argumentsJson: String): ToolResult = parse<EntityConnectionsArgs>(argumentsJson) { args ->
+        val found = lookup { graph.connections(collectionId, EntityId(args.entityId), EntityId(args.otherEntityId), args.reviewedOnly ?: false) }
+            ?: return ToolResult.Failure(CODE_NOT_FOUND, "one of the requested entities is not in this collection")
+        val shared = found.sharedUnits.map(::graphLine).toMutableList()
+        val relations = found.relations.map(::graphLine).toMutableList()
+        val via = found.via.map { ViaPayload(it.entityId, escape(it.name)) }.toMutableList()
+        boundedGraph(listOf(shared, relations, via)) {
+            JSON.encodeToString(ConnectionsPayload(found.entityId, found.otherEntityId, shared, relations, via))
+        }
+    }
+
+    /** A lookup that names nothing (never seen, or removed with its last text) answers null. */
+    private inline fun <T> lookup(block: () -> T?): T? = try {
+        block()
+    } catch (_: EntityGoneException) {
+        null
+    }
+
+    private fun graphLine(line: EntityLine): GraphLine = GraphLine(
+        contentUnitId = line.unitId,
+        documentId = line.documentId,
+        locatorLabel = line.locatorLabel,
+        excerpt = escape(line.excerpt),
+        status = line.status.name,
+        relation = line.label?.let(::escape),
+        other = line.otherName?.let(::escape),
+        otherEntityId = line.otherEntityId,
+        date = line.dateFrom?.let { date -> line.clockFrom?.let { "$date ${it.take(5)}" } ?: date } ?: line.timeText?.let(::escape),
+        textChanged = line.textChanged,
+    )
+
+    /**
+     * Fits a graph result under [maxResultBytes]: excerpts are shortened step by step first, then rows are dropped
+     * from the end of the last non-empty list in [rowLists], and a result that cannot fit even empty fails. A graph
+     * result never carries evidence.
+     */
+    private fun boundedGraph(rowLists: List<MutableList<out Any>>, encode: () -> String): ToolResult {
+        val lines = rowLists.flatten().filterIsInstance<GraphLine>()
+        val originals = lines.map { it.excerpt } // by position: a line's equality changes as its excerpt shrinks
+        for (cap in EXCERPT_CAPS) {
+            lines.forEachIndexed { index, line -> line.excerpt = shorten(originals[index], cap) }
+            val payload = encode()
+            if (payload.utf8Bytes() <= maxResultBytes) return ToolResult.Success(payload, emptyList())
+        }
+        while (rowLists.any { it.isNotEmpty() }) {
+            rowLists.last { it.isNotEmpty() }.let { it.removeAt(it.size - 1) }
+            val payload = encode()
+            if (payload.utf8Bytes() <= maxResultBytes) return ToolResult.Success(payload, emptyList())
+        }
+        return ToolResult.Failure(CODE_BUDGET_EXCEEDED, "this result exceeds the ${maxResultBytes}-byte tool cap even without excerpt text")
+    }
+
+    private fun shorten(text: String, maxChars: Int): String =
+        if (text.length <= maxChars) text else prefixWithinUtf8(text, maxChars).trimEnd() + "…"
 
     private fun searchCollection(argumentsJson: String, nextEvidenceId: () -> String): ToolResult = parse<SearchArgs>(argumentsJson) { args ->
         val session = structured?.session(collectionId)
@@ -420,6 +530,60 @@ class InvestigationTools(
     private data class DocumentIdArg(val documentId: String)
 
     @Serializable
+    private data class FindEntitiesArgs(val name: String? = null, val type: String? = null, val reviewedOnly: Boolean? = null, val limit: Int? = null)
+
+    @Serializable
+    private data class EntityProfileArgs(val entityId: String, val reviewedOnly: Boolean? = null, val limit: Int? = null)
+
+    @Serializable
+    private data class EntityConnectionsArgs(val entityId: String, val otherEntityId: String, val reviewedOnly: Boolean? = null)
+
+    @Serializable
+    private data class FoundEntity(val entityId: String, val type: String, val name: String, val mentions: Int, val documents: Int, val unreviewed: Int)
+
+    /** One pointer into the collection; `status` says whether anybody reviewed it. */
+    @Serializable
+    private data class GraphLine(
+        val contentUnitId: String,
+        val documentId: String,
+        val locatorLabel: String,
+        var excerpt: String,
+        val status: String,
+        val relation: String? = null,
+        val other: String? = null,
+        val otherEntityId: String? = null,
+        val date: String? = null,
+        val textChanged: Boolean = false,
+    )
+
+    @Serializable
+    private data class ConnectionPayload(val entityId: String, val name: String, val labels: List<String>, val sources: Int)
+
+    @Serializable
+    private data class ProfilePayload(
+        val entityId: String,
+        val type: String,
+        val name: String,
+        val otherNames: List<String>,
+        val mentionCount: Int,
+        val documentCount: Int,
+        val connections: List<ConnectionPayload>,
+        val lines: List<GraphLine>,
+    )
+
+    @Serializable
+    private data class ViaPayload(val entityId: String, val name: String)
+
+    @Serializable
+    private data class ConnectionsPayload(
+        val entityId: String,
+        val otherEntityId: String,
+        val sharedUnits: List<GraphLine>,
+        val relations: List<GraphLine>,
+        val via: List<ViaPayload>,
+    )
+
+    @Serializable
     private data class UnitIdArg(val contentUnitId: String)
 
     @Serializable
@@ -457,6 +621,23 @@ class InvestigationTools(
         const val MAX_SEARCH_LIMIT = 10
         const val DEFAULT_SEARCH_LIMIT = 10
         const val MAX_ADJACENT = 5
+        const val DEFAULT_ENTITY_LIMIT = 10
+        const val MAX_ENTITY_LIMIT = 25
+        const val DEFAULT_LINE_LIMIT = 20
+        const val MAX_LINE_LIMIT = 50
+        const val MAX_CONNECTIONS = 10
+        val EXCERPT_CAPS = listOf(Int.MAX_VALUE, 240, 120, 60, 0)
+
+        const val TOOL_FIND_ENTITIES = "find_entities"
+        const val TOOL_ENTITY_PROFILE = "entity_profile"
+        const val TOOL_ENTITY_CONNECTIONS = "entity_connections"
+        const val NOT_CITABLE = "Results point to units; read them with read_content_unit before citing."
+        const val FIND_ENTITIES_DESCRIPTION = "Find people, organizations, places and events extracted from this collection by name and type, with how often they are mentioned. $NOT_CITABLE"
+        const val ENTITY_PROFILE_DESCRIPTION = "List one entity's timeline, relations and mentions, each with the content unit it comes from and whether it was reviewed. $NOT_CITABLE"
+        const val ENTITY_CONNECTIONS_DESCRIPTION = "Show how two entities connect: units mentioning both, relations between them, and up to five entities linked to both. $NOT_CITABLE"
+        const val FIND_ENTITIES_SCHEMA = """{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","enum":["PERSON","ORGANIZATION","PLACE","EVENT"]},"reviewedOnly":{"type":"boolean"},"limit":{"type":"integer"}}}"""
+        const val ENTITY_PROFILE_SCHEMA = """{"type":"object","properties":{"entityId":{"type":"string"},"reviewedOnly":{"type":"boolean"},"limit":{"type":"integer"}},"required":["entityId"]}"""
+        const val ENTITY_CONNECTIONS_SCHEMA = """{"type":"object","properties":{"entityId":{"type":"string"},"otherEntityId":{"type":"string"},"reviewedOnly":{"type":"boolean"}},"required":["entityId","otherEntityId"]}"""
 
         const val TOOL_SEARCH = "search_collection"
         const val TOOL_DOCUMENT_METADATA = "get_document_metadata"

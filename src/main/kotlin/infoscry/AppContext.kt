@@ -464,6 +464,41 @@ class AppContext private constructor(
             cancelJob = { id -> cancelJob(id) },
         )
 
+    /** The people, places and events extracted from a collection's text units. */
+    val entityStore: infoscry.storage.EntityStore by lazy { infoscry.storage.EntityStore(database) }
+
+    /** The text units an entity extraction reads. */
+    val entityUnits: infoscry.entity.EntityUnitSource by lazy {
+        infoscry.entity.StoredEntityUnitSource(documents, content, ocrOperations)
+    }
+
+    /** Starts, follows and stops a collection's people, places and events extraction. */
+    val entityExtractionService: infoscry.entity.EntityExtractionService by lazy {
+        infoscry.entity.EntityExtractionService(
+            collections = collectionService,
+            jobs = jobs,
+            mutations = mutations,
+            store = entityStore,
+            source = entityUnits,
+            profiles = { id -> llm.findById(id) },
+            startRequests = startRequests,
+            cancelJob = { id -> cancelJob(id) },
+        )
+    }
+
+    /** Lists, profiles and review queues of extracted people, places and events. */
+    val entityReadService: infoscry.entity.EntityReadService by lazy {
+        infoscry.entity.EntityReadService(infoscry.storage.EntityReadStore(database), entityStore::hasDoneExtraction)
+    }
+
+    /** Review of extracted claims and of identities across documents. */
+    val entityReviewService: infoscry.entity.EntityReviewService by lazy {
+        infoscry.entity.EntityReviewService(
+            infoscry.storage.EntityReviewStore(database),
+            currentText = { unit -> content.readUnit(unit)?.extractedText },
+        )
+    }
+
     /** A collection's glossary: names with the same meaning, for search and for Ask and Investigate. */
     val glossaryService: GlossaryService = GlossaryService(
         store = GlossaryStore(database),

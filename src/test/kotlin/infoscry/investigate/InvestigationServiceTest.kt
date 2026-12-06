@@ -1705,6 +1705,46 @@ class InvestigationServiceTest {
     }
 
     @Test
+    fun `an answer citing only a graph result is corrected, citing after read_content_unit is accepted`() = runBlocking {
+        val collection = CollectionStore(database).create("Graph collection").id
+        val documentId = insertDocument(collection)
+        val unitId = addUnit(documentId, 0, "graph-source", "Anna Berg met Per Ek.")
+        val entityStore = infoscry.storage.EntityStore(database)
+        val mention = infoscry.entity.ValidMention(0, infoscry.entity.EntityType.PERSON, "Anna Berg", "anna berg", false, null, "Anna Berg", null, null)
+        entityStore.commitUnit(
+            infoscry.storage.UnitKey(collection, documentId, unitId, "a".repeat(64), infoscry.entity.ENTITY_SCHEMA_VERSION),
+            "p", "m", "{}", infoscry.entity.ValidatedAnswer(listOf(mention), emptyList(), 0),
+        )
+        val graphTools = InvestigationTools(
+            collection, FakeSearch(collection), contentStore, documentStore,
+            entities = infoscry.entity.EntityReadService(infoscry.storage.EntityReadStore(database), entityStore::hasDoneExtraction),
+        )
+        val find = infoscry.llm.ToolCall("find-1", "find_entities", """{"name":"anna"}""")
+
+        val graphOnly = SequencedProvider(
+            listOf(
+                listOf(LlmEvent.ToolCallReady(find), LlmEvent.Completed),
+                listOf(LlmEvent.TextDelta("Anna Berg is named [S1]."), LlmEvent.Completed),
+            ),
+            completion = LlmCompletion("Anna Berg is named [S1].", TokenUsage(0, 0)),
+        )
+        val first = service(graphTools, graphOnly).investigate(InvestigateRequest(collection, "Who is Anna?", profile(), prompt = defaultTestPrompt())).toList()
+        assertEquals(1, graphOnly.completionRequests.size, "a citation of a graph result must be corrected")
+        assertTrue(first.filterIsInstance<InvestigateEvent.Citation>().none { it.valid })
+
+        val read = infoscry.llm.ToolCall("read-1", "read_content_unit", """{"contentUnitId":"${unitId.value}"}""")
+        val readThenCite = SequencedProvider(
+            listOf(
+                listOf(LlmEvent.ToolCallReady(find), LlmEvent.ToolCallReady(read), LlmEvent.Completed),
+                listOf(LlmEvent.TextDelta("Anna Berg met Per Ek [S1]."), LlmEvent.Completed),
+            ),
+        )
+        val second = service(graphTools, readThenCite).investigate(InvestigateRequest(collection, "Who is Anna?", profile(), prompt = defaultTestPrompt())).toList()
+        assertEquals(0, readThenCite.completionRequests.size)
+        assertTrue(second.filterIsInstance<InvestigateEvent.Citation>().any { it.evidenceId == "S1" && it.valid })
+    }
+
+    @Test
     fun `genuinely different arguments and reordered arrays remain executable`() = runBlocking {
         val provider = PerRoundProvider(
             listOf(
@@ -1764,6 +1804,22 @@ class InvestigationServiceTest {
             streamRequests += request
             return flowOf(*streamed)
         }
+
+        override suspend fun complete(request: LlmRequest): LlmCompletion {
+            completionRequests += request
+            return completion
+        }
+    }
+
+    /** One scripted stream per request, in order; corrections answer [completion]. */
+    private class SequencedProvider(
+        private val streams: List<List<LlmEvent>>,
+        private val completion: LlmCompletion = LlmCompletion("", TokenUsage(0, 0)),
+    ) : InvestigateProvider {
+        val completionRequests = mutableListOf<LlmRequest>()
+        private var next = 0
+
+        override fun stream(request: LlmRequest): Flow<LlmEvent> = flowOf(*(streams.getOrNull(next++) ?: streams.last()).toTypedArray())
 
         override suspend fun complete(request: LlmRequest): LlmCompletion {
             completionRequests += request

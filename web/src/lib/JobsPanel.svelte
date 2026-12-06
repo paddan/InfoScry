@@ -16,6 +16,7 @@
     RESCAN: 'Rescan',
     SELECTABLE_PDF: 'Selectable PDF',
     IMAGE_RESCAN: 'Find images',
+    ENTITY_EXTRACTION: 'People & places',
   };
 
   let jobs: JobApiView[] = [];

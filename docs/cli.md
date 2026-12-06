@@ -193,6 +193,25 @@ infoscry collection glossary remove Notes 0b6f2c1e-8d4a-4f3b-9a51-2c7e5d9f1a03
 
 Options: `--prefix`, `--group`, `--json`.
 
+### collection entities
+
+Extracts and lists the people, organizations, places and events a collection's
+text names. Extraction runs as a server job; running it again reads only what
+is not current.
+
+```bash
+infoscry collection entities extract Notes --profile local-llama --wait
+infoscry collection entities extract Notes --again --max-units 200
+infoscry collection entities list Notes --type PERSON --name berg
+```
+
+- `extract <collection>` approves every passage that needs reading, or at most
+  `--max-units <n>`, with `--profile <id>` or the collection default, and prints
+  the job. `--again` reads current passages again. `--wait` waits and exits
+  non-zero unless the job completes. With nothing to read it says so and exits 0.
+- `list <collection>` prints `name<TAB>type<TAB>mentions<TAB>documents[<TAB>to review]`
+  per entity, at most 200; `--type`, `--name` and `--json` narrow or change it.
+
 ## import
 
 Import files or directories into a collection as immutable managed copies.

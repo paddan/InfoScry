@@ -20,6 +20,7 @@ class PromptService {
         appendLine("4. Distinguish what a source says from your own conclusion.")
         appendLine("5. Say plainly when the material is insufficient; do not guess.")
         appendLine("6. Answer in the language of the user's question.")
+        appendLine("7. People, places and events results only point to passages; read a passage before citing it.")
     }
 
     /**

@@ -73,6 +73,15 @@ class CliSession(val api: ApiClient) : AutoCloseable {
 
     suspend fun job(id: JobId): Job = api.getJob(id)
 
+    suspend fun entityCensus(collection: String, profileId: String?, again: Boolean) = api.entityCensus(collection, profileId, again)
+
+    suspend fun startEntityExtraction(collection: String, request: infoscry.server.StartEntityExtractionRequest): Job =
+        api.startEntityExtraction(collection, request)
+
+    suspend fun entitySettings(collection: String) = api.entitySettings(collection)
+
+    suspend fun listEntities(collection: String, type: String?, name: String?, limit: Int) = api.listEntities(collection, type, name, limit)
+
     override fun close() {
         api.close()
     }

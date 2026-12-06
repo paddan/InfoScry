@@ -40,13 +40,21 @@ import java.util.concurrent.ConcurrentHashMap
  * an archive import takes hours, so sharing the bound would leave a finished document's PDF waiting
  * behind every running import, and a burst of PDFs would hold back an import.
  */
-data class JobConcurrency(val jobs: Int, val ocr: Int, val embeddings: Int, val selectablePdfs: Int = 1) {
+data class JobConcurrency(
+    val jobs: Int,
+    val ocr: Int,
+    val embeddings: Int,
+    val selectablePdfs: Int = 1,
+    /** People, places and events extractions at once: their own lane, so a long run never delays an import. */
+    val entityExtractions: Int = 1,
+) {
 
     init {
         require(jobs >= 1) { "the job limit must be at least one, was $jobs" }
         require(ocr >= 1) { "the OCR limit must be at least one, was $ocr" }
         require(embeddings >= 1) { "the embedding limit must be at least one, was $embeddings" }
         require(selectablePdfs >= 1) { "the selectable-PDF limit must be at least one, was $selectablePdfs" }
+        require(entityExtractions >= 1) { "the entity extraction limit must be at least one, was $entityExtractions" }
     }
 
     companion object {
@@ -95,8 +103,9 @@ class JobRunner(
 
     /** Each lane claims only its own kinds under its own permits; together they cover every [JobType]. */
     private val lanes = listOf(
-        Lane(JobType.entries.toSet() - SELECTABLE_PDF_TYPES, Semaphore(concurrency.jobs)),
-        Lane(SELECTABLE_PDF_TYPES, Semaphore(concurrency.selectablePdfs)),
+        Lane(LANE_TYPES[0], Semaphore(concurrency.jobs)),
+        Lane(LANE_TYPES[1], Semaphore(concurrency.selectablePdfs)),
+        Lane(LANE_TYPES[2], Semaphore(concurrency.entityExtractions)),
     )
 
     private val attempts = ConcurrentHashMap<JobId, kotlinx.coroutines.Job>()
@@ -290,8 +299,17 @@ class JobRunner(
     /** The kinds of job one dispatcher claims, and the permits its attempts run under. */
     private class Lane(val types: Set<JobType>, val permits: Semaphore)
 
-    private companion object {
+    internal companion object {
         val SELECTABLE_PDF_TYPES = setOf(JobType.SELECTABLE_PDF)
+
+        val ENTITY_EXTRACTION_TYPES = setOf(JobType.ENTITY_EXTRACTION)
+
+        /** The kinds each lane claims, in lane order: imports and the rest, selectable PDFs, entity extractions. */
+        val LANE_TYPES: List<Set<JobType>> = listOf(
+            JobType.entries.toSet() - SELECTABLE_PDF_TYPES - ENTITY_EXTRACTION_TYPES,
+            SELECTABLE_PDF_TYPES,
+            ENTITY_EXTRACTION_TYPES,
+        )
         const val DEFAULT_POLL_MILLIS = 50L
         const val JOB_ID_FIELD = "job_id"
         const val ERROR_CODE_FIELD = "error_code"

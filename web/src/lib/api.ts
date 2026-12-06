@@ -103,7 +103,7 @@ function decodeCollection(response: CollectionResponse): Collection {
 /** The lifecycle of a job record; stages inside a running job are reported separately. */
 export type JobState = 'QUEUED' | 'RUNNING' | 'COMPLETE' | 'FAILED' | 'CANCELLED';
 
-export type JobType = 'IMPORT' | 'REINDEX' | 'RETRY' | 'RESCAN' | 'SELECTABLE_PDF' | 'IMAGE_RESCAN';
+export type JobType = 'IMPORT' | 'REINDEX' | 'RETRY' | 'RESCAN' | 'SELECTABLE_PDF' | 'IMAGE_RESCAN' | 'ENTITY_EXTRACTION';
 
 /**
  * One persistent job. Optional fields may be absent from the wire (nulls are omitted), so callers
@@ -1335,7 +1335,7 @@ export async function previewImport(request: ImportPreviewRequest): Promise<Impo
 }
 
 export async function startImport(
-  request: ImportPreviewRequest & { previewHash: string; requestId: string; imageExtraction?: ImageExtraction },
+  request: ImportPreviewRequest & { previewHash: string; requestId: string; imageExtraction?: ImageExtraction; entityExtraction?: EntityChoice },
 ): Promise<ImportStarted> {
   return (await mutate('/api/imports', 'POST', request)) as ImportStarted;
 }
@@ -1644,6 +1644,205 @@ export async function startImageRescan(
   imageExtraction: Exclude<ImageExtraction, 'off'>,
 ): Promise<JobApiView> {
   return ((await mutate(imageRescanPath(collectionId), 'POST', { imageExtraction })) as { job: JobApiView }).job;
+}
+
+// ---- people, places and events ----
+
+export type EntityType = 'PERSON' | 'ORGANIZATION' | 'PLACE' | 'EVENT';
+export type ClaimStatus = 'UNREVIEWED' | 'CONFIRMED' | 'CORRECTED' | 'REJECTED' | 'OUTDATED';
+
+export type EntityListRow = { id: string; type: EntityType; displayName: string; mentions: number; documents: number; toReview: number };
+export type EntityPage = { rows: EntityListRow[]; total: number };
+
+/** One line of an entity page or review list: a mention or a relation, with its source and review state. */
+export type EntityLine = {
+  kind: 'MENTION' | 'RELATION';
+  claimId: string;
+  version: number;
+  documentId: string;
+  documentTitle: string;
+  unitId: string;
+  locatorLabel: string;
+  excerpt: string;
+  status: ClaimStatus;
+  /** The unit's text changed since the claim was extracted; [revisionId] names the text it came from. */
+  textChanged: boolean;
+  revisionId?: string | null;
+  label?: string | null;
+  otherEntityId?: string | null;
+  otherName?: string | null;
+  timeText?: string | null;
+  dateFrom?: string | null;
+  dateTo?: string | null;
+  clockFrom?: string | null;
+};
+
+export type EntityConnection = { entityId: string; name: string; labels: string[]; sources: number };
+export type CoOccurrence = { entityId: string; name: string; units: number };
+export type DocumentMentions = { documentId: string; documentTitle: string; lines: EntityLine[] };
+
+export type EntityProfile = {
+  id: string;
+  type: EntityType;
+  displayName: string;
+  version: number;
+  names: string[];
+  mentionCount: number;
+  documentCount: number;
+  toReview: number;
+  timeline: EntityLine[];
+  connections: EntityConnection[];
+  coOccurring: CoOccurrence[];
+  mentions: DocumentMentions[];
+};
+
+export type ProposalLine = {
+  entityA: string;
+  nameA: string;
+  documentsA: number;
+  entityB: string;
+  nameB: string;
+  documentsB: number;
+  version: number;
+};
+export type NameProposals = { type: EntityType; matchKey: string; name: string; proposals: ProposalLine[] };
+export type OutdatedClaim = { claim: EntityLine; newClaims: EntityLine[] };
+export type EntityReviewQueue = { names: NameProposals[]; outdated: OutdatedClaim[] };
+
+export type EntityRun = {
+  jobId: string;
+  total: number;
+  done: number;
+  active: boolean;
+  cancelRequested: boolean;
+  summary?: string | null;
+  errorCode?: string | null;
+};
+
+export type EntityCensus = {
+  toRead: number;
+  current: number;
+  /** Units left out, by reason: BUSY (being read now) or FAILED_TWICE. */
+  skipped: Record<string, number>;
+  estimatedCostUsd?: number | null;
+  job: JobApiView | null;
+};
+
+export type EntitySettings = { defaultProfileId: string | null; version: number };
+
+/** Extraction approved in an import or rescan start dialog; started once that work has finished. */
+export type EntityChoice = { profileId: string; approvedUnits: number };
+
+export type ClaimDecision = 'confirm' | 'reject' | 'correct';
+
+const entitiesPath = (collectionId: string): string => `/api/collections/${encodeURIComponent(collectionId)}/entities`;
+
+export async function listEntities(
+  collectionId: string,
+  filter: { type?: EntityType | null; name?: string; reviewedOnly?: boolean; offset?: number; limit?: number } = {},
+): Promise<EntityPage> {
+  const query = new URLSearchParams();
+  if (filter.type) query.set('type', filter.type);
+  if (filter.name && filter.name.trim().length > 0) query.set('name', filter.name.trim());
+  if (filter.reviewedOnly) query.set('reviewedOnly', 'true');
+  if (filter.offset !== undefined) query.set('offset', String(filter.offset));
+  if (filter.limit !== undefined) query.set('limit', String(filter.limit));
+  const suffix = query.size > 0 ? `?${query}` : '';
+  const body = (await readJson(await fetch(`${entitiesPath(collectionId)}${suffix}`))) as Partial<EntityPage>;
+  return { rows: body.rows ?? [], total: body.total ?? 0 };
+}
+
+/** The entity an id names now (a merged id answers the entity it was merged into). */
+export async function getEntity(collectionId: string, entityId: string, reviewedOnly = false): Promise<EntityProfile> {
+  const suffix = reviewedOnly ? '?reviewedOnly=true' : '';
+  return (await readJson(await fetch(`${entitiesPath(collectionId)}/${encodeURIComponent(entityId)}${suffix}`))) as EntityProfile;
+}
+
+export async function getEntityReview(collectionId: string): Promise<EntityReviewQueue> {
+  const body = (await readJson(await fetch(`${entitiesPath(collectionId)}/review`))) as Partial<EntityReviewQueue>;
+  return { names: body.names ?? [], outdated: body.outdated ?? [] };
+}
+
+export async function getEntityCensus(collectionId: string, profileId: string | null, again: boolean): Promise<EntityCensus> {
+  const query = new URLSearchParams();
+  if (profileId) query.set('profileId', profileId);
+  if (again) query.set('again', 'true');
+  const suffix = query.size > 0 ? `?${query}` : '';
+  const body = (await readJson(await fetch(`${entitiesPath(collectionId)}/extraction${suffix}`))) as Partial<EntityCensus>;
+  return {
+    toRead: body.toRead ?? 0,
+    current: body.current ?? 0,
+    skipped: body.skipped ?? {},
+    estimatedCostUsd: body.estimatedCostUsd ?? null,
+    job: body.job ?? null,
+  };
+}
+
+/** Starts extraction capped at the approved units; answers the collection's running job when it covers this one. */
+export async function startEntityExtraction(collectionId: string, profileId: string, again: boolean, approvedUnits: number): Promise<JobApiView> {
+  return ((await mutate(`${entitiesPath(collectionId)}/extraction`, 'POST', { profileId, again, approvedUnits })) as { job: JobApiView }).job;
+}
+
+export async function getEntityRun(collectionId: string): Promise<EntityRun | null> {
+  const body = (await readJson(await fetch(`${entitiesPath(collectionId)}/extraction/run`))) as { run?: EntityRun | null };
+  return body.run ?? null;
+}
+
+export async function cancelEntityExtraction(collectionId: string): Promise<EntityRun | null> {
+  return ((await mutate(`${entitiesPath(collectionId)}/extraction/cancel`, 'POST')) as { run?: EntityRun | null }).run ?? null;
+}
+
+export async function getEntitySettings(collectionId: string): Promise<EntitySettings> {
+  const body = (await readJson(await fetch(`${entitiesPath(collectionId)}/settings`))) as Partial<EntitySettings>;
+  return { defaultProfileId: body.defaultProfileId ?? null, version: body.version ?? 0 };
+}
+
+export async function setEntitySettings(collectionId: string, defaultProfileId: string | null, version: number): Promise<EntitySettings> {
+  const body = (await mutate(`${entitiesPath(collectionId)}/settings`, 'PUT', { defaultProfileId, version })) as Partial<EntitySettings>;
+  return { defaultProfileId: body.defaultProfileId ?? null, version: body.version ?? version };
+}
+
+/** Confirms, rejects or corrects one claim, made against the version the row showed. */
+export async function reviewClaim(
+  collectionId: string,
+  line: Pick<EntityLine, 'kind' | 'claimId' | 'version'>,
+  decision: ClaimDecision,
+  fields?: Record<string, string | null>,
+): Promise<void> {
+  const kind = line.kind === 'RELATION' ? 'relations' : 'mentions';
+  await mutate(`${entitiesPath(collectionId)}/${kind}/${encodeURIComponent(line.claimId)}/review`, 'POST', {
+    version: line.version,
+    decision,
+    ...(fields === undefined ? {} : { fields }),
+  });
+}
+
+export async function decideEntityProposal(collectionId: string, proposal: ProposalLine, accept: boolean): Promise<void> {
+  await mutate(`${entitiesPath(collectionId)}/proposals/review`, 'POST', {
+    entityA: proposal.entityA,
+    entityB: proposal.entityB,
+    version: proposal.version,
+    accept,
+  });
+}
+
+/** Accepts every pending same-name proposal for one name; answers how many merges it made. */
+export async function acceptEntityName(collectionId: string, type: EntityType, matchKey: string): Promise<number> {
+  return ((await mutate(`${entitiesPath(collectionId)}/proposals/accept-name`, 'POST', { type, matchKey })) as { merged: number }).merged;
+}
+
+export async function keepOutdatedClaim(collectionId: string, line: Pick<EntityLine, 'claimId' | 'version'>): Promise<void> {
+  await mutate(`${entitiesPath(collectionId)}/outdated/${encodeURIComponent(line.claimId)}/keep`, 'POST', { version: line.version });
+}
+
+export async function discardOutdatedClaim(collectionId: string, line: Pick<EntityLine, 'claimId' | 'version'>): Promise<void> {
+  await mutate(`${entitiesPath(collectionId)}/outdated/${encodeURIComponent(line.claimId)}/discard`, 'POST', { version: line.version });
+}
+
+/** Moves mentions out of an entity into a new one; answers the new entity's id. */
+export async function splitEntity(collectionId: string, entityId: string, mentionIds: string[], version: number): Promise<string> {
+  const path = `${entitiesPath(collectionId)}/${encodeURIComponent(entityId)}/split`;
+  return ((await mutate(path, 'POST', { mentionIds, version })) as { entityId: string }).entityId;
 }
 
 // ---- collection glossary ----
@@ -2166,7 +2365,7 @@ export async function previewRescan(
 export async function startRescan(
   collectionId: string,
   documentId: string,
-  body: { previewId: string; requestId: string },
+  body: { previewId: string; requestId: string; entityExtraction?: EntityChoice },
 ): Promise<RescanStarted> {
   return (await mutate(`${ocrPath(collectionId, documentId)}/rescan`, 'POST', body)) as RescanStarted;
 }

@@ -40,6 +40,8 @@
   import OcrHistoryPanel from './OcrHistoryPanel.svelte';
   import ImportPanel from './ImportPanel.svelte';
   import ImageRescanDialog from './ImageRescanDialog.svelte';
+  import EntityExtractionDialog from './EntityExtractionDialog.svelte';
+  import { getEntitySettings, listLlmProfiles as listEntityProfiles, type LlmProfile as EntityProfileChoice } from './api';
   import ImageRescanProgress from './ImageRescanProgress.svelte';
   import { importItemOutcomeLabel } from './importOutcome';
   import { fileCountLabel, stageForReader, stageLabel } from './importProgress';
@@ -196,6 +198,29 @@
   function closeFindImages(): void {
     findingImages = false;
     void tick().then(() => findImagesButton?.focus());
+  }
+
+  /** The open *Extract people, places and events* dialog: the profiles it offers and the collection default. */
+  let entityDialog: { profiles: Pick<EntityProfileChoice, 'id' | 'name'>[]; defaultProfileId: string | null; version: number } | null = null;
+  let entityNotice: string | null = null;
+
+  async function openEntityExtraction(collectionId: string): Promise<void> {
+    entityNotice = null;
+    try {
+      const [profiles, settings] = await Promise.all([listEntityProfiles(), getEntitySettings(collectionId)]);
+      entityDialog = {
+        profiles: profiles.profiles.filter((profile) => profile.enabled),
+        defaultProfileId: settings.defaultProfileId,
+        version: settings.version,
+      };
+    } catch (failure) {
+      entityNotice = failure instanceof Error ? failure.message : 'Something went wrong.';
+    }
+  }
+
+  function entityExtractionStarted(): void {
+    entityDialog = null;
+    entityNotice = 'Extraction started; follow it under Jobs and read the results in People & places.';
   }
 
   async function imageRescanStarted(job: JobApiView): Promise<void> {
@@ -1437,7 +1462,24 @@
           <button type="button" bind:this={findImagesButton} aria-haspopup="dialog" onclick={() => (findingImages = true)}>
             Find images in all documents…
           </button>
+          {#if selected.callerRole !== 'READER'}
+            <button type="button" aria-haspopup="dialog" onclick={() => openEntityExtraction(selected.id)}>
+              Extract people, places and events…
+            </button>
+          {/if}
         </div>
+        {#if entityNotice !== null}<p role="status" class="hint">{entityNotice}</p>{/if}
+        {#if entityDialog !== null}
+          <EntityExtractionDialog
+            collectionId={selected.id}
+            collectionName={selected.name}
+            profiles={entityDialog.profiles}
+            defaultProfileId={entityDialog.defaultProfileId}
+            settingsVersion={entityDialog.version}
+            onClose={() => (entityDialog = null)}
+            onStarted={entityExtractionStarted}
+          />
+        {/if}
         {#if imageRun !== null && imageRunCollection === selected.id}
           {#key imageRun.jobId}
             <ImageRescanProgress collectionId={selected.id} run={imageRun} />

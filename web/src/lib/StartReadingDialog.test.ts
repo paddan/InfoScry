@@ -8,6 +8,7 @@ vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./api')>()),
   listReadingMethods: vi.fn(), previewImport: vi.fn(), startImport: vi.fn(),
   previewRescan: vi.fn(), startRescan: vi.fn(),
+  listLlmProfiles: vi.fn(), getEntitySettings: vi.fn(),
 }));
 
 const methods: ReadingMethodList = { default: 'surya', methods: [
@@ -38,6 +39,29 @@ describe('StartReadingDialog', () => {
     vi.mocked(api.previewRescan).mockResolvedValue(rescanPreview());
     vi.mocked(api.startImport).mockResolvedValue({ job: { id: 'job-1' } as api.JobApiView });
     vi.mocked(api.startRescan).mockResolvedValue({ operationId: 'op-1' } as api.RescanStarted);
+    vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [], defaults: {} } as unknown as api.LlmProfiles);
+    vi.mocked(api.getEntitySettings).mockResolvedValue({ defaultProfileId: null, version: 1 });
+  });
+
+  it('import dialog sends the entity choice', async () => {
+    vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Local', enabled: true }], defaults: {} } as unknown as api.LlmProfiles);
+    vi.mocked(api.getEntitySettings).mockResolvedValue({ defaultProfileId: 'p1', version: 1 });
+    render(StartReadingDialog, { collectionId: 'c', request: { kind: 'import', uploads: ['u1'], include: [], exclude: [] }, onstarted: vi.fn(), oncancel: vi.fn() });
+    const entities = await screen.findByLabelText('Extract people, places and events with') as HTMLSelectElement;
+    await waitFor(() => expect(entities.value).toBe('p1'));
+    expect(await screen.findByText('People, places and events are extracted from up to 48 units with Local.')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Read 48 pages with Surya' }));
+    await waitFor(() => expect(api.startImport).toHaveBeenCalledWith(expect.objectContaining({ entityExtraction: { profileId: 'p1', approvedUnits: 48 } })));
+  });
+
+  it('None extracts no people, places or events', async () => {
+    vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Local', enabled: true }], defaults: {} } as unknown as api.LlmProfiles);
+    render(StartReadingDialog, { collectionId: 'c', request: { kind: 'import', uploads: ['u1'], include: [], exclude: [] }, onstarted: vi.fn(), oncancel: vi.fn() });
+    const entities = await screen.findByLabelText('Extract people, places and events with') as HTMLSelectElement;
+    expect(entities.value).toBe('');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Read 48 pages with Surya' }));
+    await waitFor(() => expect(api.startImport).toHaveBeenCalled());
+    expect(vi.mocked(api.startImport).mock.calls[0][0]).not.toHaveProperty('entityExtraction');
   });
 
   it('preselects the collection default, shows unavailable reasons and previews the selected method', async () => {

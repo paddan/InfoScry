@@ -174,6 +174,8 @@ data class ImportRequest(
     val restartStopped: Boolean = false,
     /** `off`, `embedded` or `all`; absent takes the collection's default. A stated value is part of the request. */
     val imageExtraction: String? = null,
+    /** People, places and events extraction to start once the import has finished; absent starts none. */
+    val entityExtraction: EntityChoice? = null,
 )
 
 @Serializable
@@ -331,6 +333,9 @@ fun Application.configureRoutes(
             correctionRoutes(context)
 
             imageRescanRoutes(context)
+            entityExtractionRoutes(context)
+            entityReviewRoutes(context)
+            entityReadRoutes(context)
 
             glossaryRoutes(context)
 
@@ -394,6 +399,7 @@ fun Application.configureRoutes(
                     } catch (_: IllegalArgumentException) {
                         throw BadRequestException("unknown reading method")
                     }
+                    context.requireEntityChoice(request.entityExtraction)
                     val job = context.importStartService.start(
                         ImportStartRequest(
                             collectionId = CollectionId(request.collection),
@@ -408,6 +414,10 @@ fun Application.configureRoutes(
                             imageExtraction = parseImageMode(request.imageExtraction),
                         ),
                     )
+                    request.entityExtraction?.let { choice ->
+                        val collectionId = job.collectionId ?: context.collectionService.requireActiveByNameOrId(request.collection).id
+                        context.entityStore.recordFollowup(job.id.value, collectionId, choice.profileId, choice.approvedUnits)
+                    }
                     call.respondJson(
                         HttpStatusCode.Accepted,
                         ImportAcceptedResponse(accepted = true, job = job.toApiView(context)),

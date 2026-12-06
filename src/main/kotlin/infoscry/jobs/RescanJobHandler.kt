@@ -108,6 +108,11 @@ class RescanJobHandler internal constructor(
     /** The image step; without it (and its store) a rescan extracts no images whatever its snapshot says. */
     private val images: infoscry.image.ImageStage? = null,
     private val imageStore: infoscry.storage.ImageStore? = null,
+    /**
+     * Called once an operation has published, with its operation id: it starts the extraction of people, places
+     * and events the rescan was approved with, if any. Repeating it starts nothing twice.
+     */
+    private val afterRescan: suspend (String, CollectionId, DocumentId) -> Unit = { _, _, _ -> },
 ) : JobHandler {
 
     /** What a staged reading becomes: the page it is decided to be, its passages, and the publication. */
@@ -140,6 +145,7 @@ class RescanJobHandler internal constructor(
         try {
             stage.run(STAGE_RECORD) { updateDocumentStatus(operation, DocumentStatus.OCR) }
             runAttempt(job, operation, collection, document, stage)
+            if (operations.operation(operationId)?.stage == OcrOperationStage.COMPLETE) afterRescan(operationId, collectionId, documentId)
         } catch (cancelled: CancellationException) {
             // A cancellation request ends the operation; a shutdown does not, because the next process
             // continues the same reading from its committed pages. The durable flag decides which this is.
