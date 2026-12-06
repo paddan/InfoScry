@@ -1,7 +1,7 @@
 <script lang="ts">
   import { isUncheckedImageProfile, methodOptionLabel } from './ocrRescan';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { ApiError, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted } from './api';
+  import { ApiError, getEntitySettings, listLlmProfiles, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type EntityChoice, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted } from './api';
 
   export let collectionId: string;
   export let request:
@@ -39,6 +39,26 @@
   let submitLock = false;
   let started = false;
   let pendingStart: PendingStart | null = null;
+  /** Profiles people, places and events can be extracted with; empty hides the choice. */
+  let entityProfiles: { id: string; name: string }[] = [];
+  /** The chosen profile, or '' for None; the collection default pre-fills it. */
+  let entityProfileId = '';
+
+  // One unit per page to read, and at least one per file: the same count the reading approval states.
+  $: entityUnits = Math.max(pageCount ?? 0, preview !== null && 'files' in preview ? preview.files.length : 1, 1);
+  $: entityProfileName = entityProfiles.find((profile) => profile.id === entityProfileId)?.name ?? null;
+  $: entityChoice = entityProfileName === null ? null : ({ profileId: entityProfileId, approvedUnits: entityUnits } satisfies EntityChoice);
+
+  async function loadEntityProfiles(): Promise<void> {
+    try {
+      const [profiles, settings] = await Promise.all([listLlmProfiles(), getEntitySettings(collectionId)]);
+      entityProfiles = profiles.profiles.filter((profile) => profile.enabled).map(({ id, name }) => ({ id, name }));
+      entityProfileId = entityProfiles.some((profile) => profile.id === settings.defaultProfileId) ? settings.defaultProfileId ?? '' : '';
+    } catch {
+      // Without the profiles the choice is simply not offered; reading starts as before.
+      entityProfiles = [];
+    }
+  }
 
   $: pageCount = preview === null ? null : 'totalPages' in preview ? preview.totalPages : preview.pageTotal ?? preview.externalPageUpperBound ?? null;
   $: shownAtLeast = preview !== null && 'atLeast' in preview && preview.atLeast;
@@ -163,9 +183,10 @@
     try {
       if (pendingStart === null) {
         const currentRequest = request;
+        const entities = entityChoice === null ? {} : { entityExtraction: entityChoice };
         pendingStart = currentRequest.kind === 'import'
-          ? { kind: 'import', body: { collection: collectionId, uploads: [...currentRequest.uploads], include: [...currentRequest.include], exclude: [...currentRequest.exclude], method: selectedMethod, previewHash: (preview as ImportPreview).previewHash, requestId, imageExtraction } }
-          : { kind: 'rescan', collectionId, documentId: currentRequest.documentId, body: { previewId: (preview as RescanPreview).previewId, requestId } };
+          ? { kind: 'import', body: { collection: collectionId, uploads: [...currentRequest.uploads], include: [...currentRequest.include], exclude: [...currentRequest.exclude], method: selectedMethod, previewHash: (preview as ImportPreview).previewHash, requestId, imageExtraction, ...entities } }
+          : { kind: 'rescan', collectionId, documentId: currentRequest.documentId, body: { previewId: (preview as RescanPreview).previewId, requestId, ...entities } };
       }
       const run = pendingStart.kind === 'import'
         ? await startImport(pendingStart.body)
@@ -198,6 +219,7 @@
   onMount(() => {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     void load();
+    void loadEntityProfiles();
     void tick().then(() => dialogHeading?.focus());
   });
 
@@ -255,6 +277,13 @@
       </select>
       {#if keepNeedsImages}<p class="unavailable" role="alert">Choose which images to extract.</p>{/if}
     {/if}
+    {#if !loadingMethods && entityProfiles.length > 0}
+      <label for="entity-extraction">Extract people, places and events with</label>
+      <select id="entity-extraction" data-testid="entity-extraction" bind:value={entityProfileId} disabled={submitting || pendingStart !== null}>
+        <option value="">None</option>
+        {#each entityProfiles as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}
+      </select>
+    {/if}
     {#if previewing}<p role="status">Preparing page summary…</p>{/if}
     {#if preview !== null}
       <section class="summary" aria-label="Reading summary">
@@ -276,6 +305,7 @@
         {#if unknownExternalTotal}<p>All pages in the listed files will be sent; total cost is unavailable because the page count is unknown.</p>{/if}
         <p>Destination: {destinationLabel}</p>
         {#if displayedCost}<p>{displayedCost}</p>{/if}
+        {#if entityProfileName !== null}<p>People, places and events are extracted from up to {entityUnits} {entityUnits === 1 ? 'unit' : 'units'} with {entityProfileName}.</p>{/if}
       </section>
     {/if}
     {#if error}<p role="alert">{error}</p>{/if}

@@ -113,7 +113,7 @@ class RootCommand(
 class CollectionCommand : CliktCommand(name = "collection") {
 
     init {
-        subcommands(ListCollectionsCommand(), CreateCollectionCommand(), IgnoreCommand(), PromptCommand(), CorrectionCommand(), GlossaryCommand())
+        subcommands(ListCollectionsCommand(), CreateCollectionCommand(), IgnoreCommand(), PromptCommand(), CorrectionCommand(), GlossaryCommand(), EntitiesCommand())
     }
 
     override fun run() {

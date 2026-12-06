@@ -145,3 +145,13 @@ CREATE TABLE entity_identity_proposals (
 CREATE INDEX entity_identity_proposals_b ON entity_identity_proposals (collection_id, entity_b);
 CREATE TRIGGER entity_identity_proposals_attribution BEFORE INSERT OR UPDATE ON entity_identity_proposals
     FOR EACH ROW EXECUTE FUNCTION infoscry_stamp_versioned_change();
+
+-- Extraction approved in an import or rescan start dialog, started once when that work has finished.
+-- owner_id is the import job id or the rescan operation id; the extraction's request id is entities:<owner_id>.
+CREATE TABLE entity_followups (
+    owner_id       TEXT PRIMARY KEY,
+    collection_id  TEXT NOT NULL REFERENCES collections (id) ON DELETE CASCADE,
+    profile_id     TEXT NOT NULL,
+    approved_units INTEGER NOT NULL CHECK (approved_units > 0),
+    created_at     TEXT NOT NULL
+);

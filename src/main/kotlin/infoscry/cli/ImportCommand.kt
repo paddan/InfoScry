@@ -9,6 +9,7 @@ import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.default
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.options.split
+import com.github.ajalt.clikt.parameters.types.int
 import com.github.ajalt.clikt.parameters.types.path
 import infoscry.domain.Job
 import infoscry.domain.JobId
@@ -78,6 +79,16 @@ class ImportCommand : CliktCommand(name = "import") {
         help = "Image extraction: off, embedded or all; without it the collection default applies",
     )
     private val yesFlag by option("--yes", help = "Confirm sending the previewed pages to an external endpoint").flag()
+
+    private val extractEntities by option(
+        "--extract-entities",
+        help = "Extract people, places and events afterwards with this LLM profile id, or none",
+    )
+
+    private val approveUnits by option(
+        "--approve-units",
+        help = "Send at most this many units for extraction; by default one per page to read, at least one per file",
+    ).int()
 
     private val waitFlag by option(
         "--wait",
@@ -176,7 +187,10 @@ class ImportCommand : CliktCommand(name = "import") {
                         include = extensions.include, exclude = extensions.exclude,
                         method = method.id, previewHash = preview.previewHash,
                         requestId = commandRequestId(identity, request, preview.previewHash, images), restartStopped = true,
-                        imageExtraction = images?.id))
+                        imageExtraction = images?.id,
+                        entityExtraction = extractEntities?.takeUnless { it.equals("none", ignoreCase = true) }?.let { profileId ->
+                            infoscry.server.EntityChoice(profileId, approveUnits ?: maxOf(preview.totalPages, preview.files.size, 1))
+                        }))
                 }
             } catch (failure: RemoteApiFailure) {
                 throw CliFailure("${failure.code}: ${failure.message}", failure)

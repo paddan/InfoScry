@@ -48,6 +48,17 @@ data class EntitySettingsWire(val defaultProfileId: String?, val version: Long)
 @Serializable
 data class UpdateEntitySettingsRequest(val defaultProfileId: String? = null, val version: Long? = null)
 
+/** People, places and events extraction approved in an import or rescan start dialog. */
+@Serializable
+data class EntityChoice(val profileId: String, val approvedUnits: Int)
+
+/** Refuses a choice that could never start: no units approved, or a profile that is unknown or switched off. */
+internal fun AppContext.requireEntityChoice(choice: EntityChoice?) {
+    if (choice == null) return
+    if (choice.approvedUnits < 1) throw BadRequestException("approve at least one unit to read")
+    llm.findById(choice.profileId)?.takeIf { it.enabled } ?: throw BadRequestException("unknown or disabled LLM profile")
+}
+
 internal fun EntityRun.toWire() = EntityRunWire(jobId, total, done, active, cancelRequested, summary, errorCode)
 
 /** Extracting people, places and events from a collection; mounted under `/api/collections/{id}`. */

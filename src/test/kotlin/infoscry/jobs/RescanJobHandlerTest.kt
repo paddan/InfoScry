@@ -101,6 +101,47 @@ class RescanJobHandlerTest {
     }
 
     @Test
+    fun `a rescan with entity extraction starts one extraction job for its document`() {
+        withHarness { harness ->
+            val picture = harness.importPicture(text = "first reading")
+            var operationId = ""
+            val result = harness.rescan(picture, engine = FakePageEngine(readings = listOf("Anna Berg"))) { context, operation ->
+                operationId = operation
+                context.llm.create(entityProfile())
+                context.entityStore.recordFollowup(operation, CollectionId("default"), "entity-profile", approvedUnits = 3)
+            }
+            assertEquals(OcrOperationStage.COMPLETE, result.operation.stage)
+            harness.inContext { context ->
+                val extraction = context.jobs.list(50).filter { it.type == JobType.ENTITY_EXTRACTION }
+                assertEquals(1, extraction.size)
+                val payload = infoscry.entity.EntityExtractionJobPayload.decode(extraction.single().payload)
+                assertEquals(listOf(picture.documentId.value), payload.documentIds)
+                assertEquals(3, payload.maxUnits)
+                // A repeated attempt finishing again starts nothing twice.
+                runBlocking { context.entityExtractionService.startFollowup(operationId, CollectionId("default"), listOf(picture.documentId)) }
+                assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    @Test
+    fun `a rescan without entity extraction starts none`() {
+        withHarness { harness ->
+            val picture = harness.importPicture(text = "first reading")
+            harness.rescan(picture, engine = FakePageEngine(readings = listOf("Anna Berg"))) { context, _ -> context.llm.create(entityProfile()) }
+            harness.inContext { context ->
+                assertEquals(0, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    private fun entityProfile() = infoscry.llm.LlmProfile(
+        id = "entity-profile", name = "entities", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "fake", contextWindow = 32_000,
+        maxOutputTokens = 4_000, inputPricePerMillion = 1.0, outputPricePerMillion = 2.0, cacheReadPricePerMillion = 0.0,
+        enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
+    )
+
+    @Test
     fun `a rescan keeps the collection's corrections`() {
         withHarness { harness ->
             val picture = harness.importPicture(text = "first reading")
@@ -940,6 +981,9 @@ internal class FakePageEngine(
  */
 internal class RescanHarness(private val directory: Path, seedCollection: Boolean = true) : AutoCloseable {
 
+    /** Opens the archive as a fresh process would, to read what an attempt left behind. */
+    fun <T> inContext(block: (AppContext) -> T): T = AppContext.open(harness.dataDir).use(block)
+
     private val harness: Harness = Harness(directory, seedCollection)
 
     private val admissions = java.util.concurrent.atomic.AtomicInteger()
@@ -1230,8 +1274,10 @@ internal class RescanHarness(private val directory: Path, seedCollection: Boolea
         afterPublication: (suspend (AppContext, JobId) -> Unit)? = null,
         afterPageCommit: (suspend (AppContext, Int) -> Unit)? = null,
         method: ReadingMethod = ReadingMethod.Surya,
+        beforeRun: (AppContext, String) -> Unit = { _, _ -> },
     ): Attempt = AppContext.open(harness.dataDir).use { context ->
             val operationId = admitFor(context, picture, selection, method)
+        beforeRun(context, operationId)
         runAttempt(context, operationId, engine, embedder, beforePageCommit, picture, afterPublication, afterPageCommit)
     }
 
@@ -1471,6 +1517,9 @@ internal class RescanHarness(private val directory: Path, seedCollection: Boolea
             pages = pageSource,
             images = imageStage?.invoke(context),
             imageStore = context.imageStore,
+            afterRescan = { operation, collection, document ->
+                context.entityExtractionService.startFollowup(operation, collection, listOf(document))
+            },
         )
         val failure = runBlocking {
             runCatching {

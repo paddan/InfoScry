@@ -25,6 +25,9 @@ data class StoredExtraction(val outcome: String, val failureCount: Int, val answ
 
 data class CommitResult(val mentions: Int, val relations: Int, val proposals: Int)
 
+/** The extraction an import or rescan was approved with. */
+data class EntityFollowup(val profileId: String, val approvedUnits: Int)
+
 /** The collection's entity settings and the collection version they were read at. */
 data class EntitySettings(val defaultProfileId: String?, val version: Long)
 
@@ -145,6 +148,34 @@ class EntityStore(private val database: Database) {
     }
 
     /** Whether any unit of [collectionId] has a finished extraction. */
+    /**
+     * Records the extraction an import or rescan start dialog approved, keyed by that work ([ownerId]: the import
+     * job or rescan operation). Recording it again changes nothing: the first approval stands.
+     */
+    fun recordFollowup(ownerId: String, collectionId: CollectionId, profileId: String, approvedUnits: Int) {
+        require(approvedUnits > 0) { "an extraction approves at least one unit" }
+        database.transaction { connection ->
+            connection.prepareStatement(
+                "INSERT INTO entity_followups (owner_id, collection_id, profile_id, approved_units, created_at) VALUES (?, ?, ?, ?, ?) " +
+                    "ON CONFLICT (owner_id) DO NOTHING",
+            ).use { statement ->
+                statement.setString(1, ownerId)
+                statement.setString(2, collectionId.value)
+                statement.setString(3, profileId)
+                statement.setInt(4, approvedUnits)
+                statement.setString(5, Instants.now())
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    fun followup(ownerId: String): EntityFollowup? = database.read { connection ->
+        connection.prepareStatement("SELECT profile_id, approved_units FROM entity_followups WHERE owner_id = ?").use { statement ->
+            statement.setString(1, ownerId)
+            statement.executeQuery().use { rows -> if (rows.next()) EntityFollowup(rows.getString(1), rows.getInt(2)) else null }
+        }
+    }
+
     fun hasDoneExtraction(collectionId: CollectionId): Boolean = database.read { connection ->
         connection.prepareStatement("SELECT 1 FROM entity_extractions WHERE collection_id = ? AND outcome = 'DONE' LIMIT 1").use { statement ->
             statement.setString(1, collectionId.value)

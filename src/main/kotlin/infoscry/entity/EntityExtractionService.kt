@@ -23,6 +23,7 @@ import infoscry.storage.StartRequestStore
 import infoscry.storage.UnitKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.slf4j.LoggerFactory
 
 /** What one extraction run was started with; [documentIds] null means every document of the collection. */
 @Serializable
@@ -183,6 +184,31 @@ class EntityExtractionService(
             }
         }
 
+    /**
+     * Starts the extraction an import or rescan was approved with, for the documents it read: [ownerId] is the
+     * import job or rescan operation. The request id `entities:<ownerId>` makes a resumed import or repeated
+     * attempt start nothing twice. Work with no approved extraction, or nothing read, starts nothing, and a
+     * follow-up that cannot start (its profile was switched off) never fails the work that asked for it.
+     */
+    suspend fun startFollowup(ownerId: String, collectionId: CollectionId, documentIds: List<DocumentId>): Job? {
+        val choice = store.followup(ownerId) ?: return null
+        if (documentIds.isEmpty()) return null
+        val payload = EntityExtractionJobPayload(
+            profileId = choice.profileId,
+            documentIds = documentIds.map { it.value }.distinct().sorted(),
+            again = false,
+            maxUnits = choice.approvedUnits,
+        )
+        return try {
+            start(collectionId, payload, requestId = "$FOLLOWUP_PREFIX$ownerId")
+        } catch (refused: infoscry.domain.ApiFaultException) {
+            LoggerFactory.getLogger(EntityExtractionService::class.java).atWarn()
+                .addKeyValue("code", refused.code)
+                .log("the extraction approved with an import or rescan did not start")
+            null
+        }
+    }
+
     /** Sorts the scope's units: to read, already current, reusable from a stored answer, or left out. */
     fun plan(collectionId: CollectionId, documentIds: List<DocumentId>?, again: Boolean): ExtractionPlan {
         val wanted = documentIds?.toSet()
@@ -244,6 +270,7 @@ class EntityExtractionService(
 
     companion object {
         const val KIND = "ENTITY_EXTRACTION"
+        const val FOLLOWUP_PREFIX = "entities:"
         const val SKIP_BUSY = "BUSY"
         const val SKIP_FAILED_TWICE = "FAILED_TWICE"
 

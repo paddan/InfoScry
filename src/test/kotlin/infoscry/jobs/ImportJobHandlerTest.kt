@@ -539,6 +539,48 @@ class ImportJobHandlerTest {
     }
 
     @Test
+    fun `an import with entity extraction starts one extraction job for its documents`() {
+        withHarness { harness ->
+            val source = harness.writeText("people.txt", "Anna Berg met Per Ek.\n")
+            var importJob: JobId? = null
+            val run = harness.importDurably(listOf(source), RecordingUnits(units = 1)) { context, job ->
+                importJob = job.id
+                context.llm.create(entityProfile())
+                context.entityStore.recordFollowup(job.id.value, CollectionId("default"), "entity-profile", approvedUnits = 5)
+            }
+            val documentId = run.items.single().documentId!!
+            AppContext.open(harness.dataDir).use { context ->
+                val extraction = context.jobs.list(50).filter { it.type == JobType.ENTITY_EXTRACTION }
+                assertEquals(1, extraction.size)
+                val payload = infoscry.entity.EntityExtractionJobPayload.decode(extraction.single().payload)
+                assertEquals(listOf(documentId.value), payload.documentIds)
+                assertEquals(5, payload.maxUnits)
+
+                // A resumed import finishing again starts nothing twice.
+                runBlocking { context.entityExtractionService.startFollowup(importJob!!.value, CollectionId("default"), listOf(documentId)) }
+                assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    @Test
+    fun `an import without entity extraction starts none`() {
+        withHarness { harness ->
+            val source = harness.writeText("people.txt", "Anna Berg met Per Ek.\n")
+            harness.importDurably(listOf(source), RecordingUnits(units = 1)) { context, _ -> context.llm.create(entityProfile()) }
+            AppContext.open(harness.dataDir).use { context ->
+                assertEquals(0, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    private fun entityProfile() = infoscry.llm.LlmProfile(
+        id = "entity-profile", name = "entities", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "fake", contextWindow = 32_000,
+        maxOutputTokens = 4_000, inputPricePerMillion = 1.0, outputPricePerMillion = 2.0, cacheReadPricePerMillion = 0.0,
+        enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
+    )
+
+    @Test
     fun `changed extraction settings do not reuse another fingerprint's units`() {
         withHarness { harness ->
             val source = harness.writeText("report.txt", "text\n")
@@ -1887,8 +1929,10 @@ internal class Harness(val directory: Path, seedCollection: Boolean = true) : Au
         ocr: OcrSettingsSnapshot? = null,
         extensions: ExtensionFilter = ExtensionFilter.NONE,
         ignore: IgnorePatterns = IgnorePatterns.NONE,
+        beforeRun: (AppContext, Job) -> Unit = { _, _ -> },
     ): ImportRun = AppContext.open(dataDir).use { context ->
         val job = enqueue(context, sources, settings, collectionId, recursive, ocr, extensions, ignore)
+        beforeRun(context, job)
         attach(context, storedPipeline(context, extractor), embedder = embedder, maxChunksPerDocument = maxChunksPerDocument)
         finish(context, job.id, collectionId)
     }

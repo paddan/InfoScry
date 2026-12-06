@@ -234,6 +234,39 @@ class ApiClient(
         return ApiJson.decodeFromString(expect(response))
     }
 
+    suspend fun entityCensus(collection: String, profileId: String?, again: Boolean): infoscry.server.EntityCensusWire {
+        val id = resolveCollectionId(collection)
+        val query = buildList {
+            profileId?.let { add("profileId=${it.encodeURLPathPart()}") }
+            if (again) add("again=true")
+        }.joinToString("&").let { if (it.isEmpty()) "" else "?$it" }
+        return ApiJson.decodeFromString(expect(client.get("$base/api/collections/$id/entities/extraction$query")))
+    }
+
+    suspend fun startEntityExtraction(collection: String, request: infoscry.server.StartEntityExtractionRequest): Job {
+        val id = resolveCollectionId(collection)
+        val response = client.post("$base/api/collections/$id/entities/extraction") {
+            contentType(ContentType.Application.Json)
+            setBody(ApiJson.encodeToString(request))
+        }
+        return ApiJson.decodeFromString<JobResponse>(expect(response)).job.toDomain()
+    }
+
+    suspend fun entitySettings(collection: String): infoscry.server.EntitySettingsWire {
+        val id = resolveCollectionId(collection)
+        return ApiJson.decodeFromString(expect(client.get("$base/api/collections/$id/entities/settings")))
+    }
+
+    suspend fun listEntities(collection: String, type: String?, name: String?, limit: Int): infoscry.entity.EntityPage {
+        val id = resolveCollectionId(collection)
+        val query = buildList {
+            type?.let { add("type=${it.encodeURLPathPart()}") }
+            name?.let { add("name=${it.encodeURLPathPart()}") }
+            add("limit=$limit")
+        }.joinToString("&")
+        return ApiJson.decodeFromString(expect(client.get("$base/api/collections/$id/entities?$query")))
+    }
+
     suspend fun deleteGlossaryGroup(collection: String, groupId: String) {
         val id = resolveCollectionId(collection)
         expect(client.delete("$base/api/collections/$id/glossary/${groupId.encodeURLPathPart()}"))

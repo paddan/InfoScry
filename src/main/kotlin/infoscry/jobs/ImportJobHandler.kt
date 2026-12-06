@@ -132,6 +132,11 @@ class ImportJobHandler internal constructor(
      * implementation never touches another item, another document or another collection.
      */
     private val discardCreatedDocument: suspend (CollectionId, DocumentId) -> Unit = { _, _ -> },
+    /**
+     * Called once the import has worked through every file, with the documents it read: it starts the extraction
+     * of people, places and events the import was approved with, if any. Repeating it starts nothing twice.
+     */
+    private val afterImport: suspend (infoscry.domain.JobId, CollectionId, List<DocumentId>) -> Unit = { _, _, _ -> },
 ) : JobHandler {
 
     /** Directory and file enumeration shared by the running import and its preview. */
@@ -176,6 +181,8 @@ class ImportJobHandler internal constructor(
             completed++
             stage.reportProgress(completed, sources.size)
         }
+        val read = items.listForJob(job.id).mapNotNull { it.documentId }.distinct().filter { documents.get(it) != null }
+        afterImport(job.id, collectionId, read)
     }
 
     /**
@@ -807,6 +814,9 @@ class ImportJobHandler internal constructor(
                 discardCreatedDocument = { collectionId, documentId ->
                     discardCreatedDocument(context, collectionId, documentId)
                 },
+                afterImport = { jobId, collectionId, read ->
+                    context.entityExtractionService.startFollowup(jobId.value, collectionId, read)
+                },
             )
             val retryHandler = RetryJobHandler(
                 collections = context.collections,
@@ -838,6 +848,9 @@ class ImportJobHandler internal constructor(
                 corrector = context.candidateCorrector,
                 images = pipeline.images,
                 imageStore = context.imageStore,
+                afterRescan = { operationId, collectionId, documentId ->
+                    context.entityExtractionService.startFollowup(operationId, collectionId, listOf(documentId))
+                },
             )
             // Durable selectable-PDF generation (ticket 06 of the selectable-PDF plan). It depends on
             // nothing above: it reads only already-committed revision text, images and layouts, and is

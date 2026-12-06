@@ -1335,7 +1335,7 @@ export async function previewImport(request: ImportPreviewRequest): Promise<Impo
 }
 
 export async function startImport(
-  request: ImportPreviewRequest & { previewHash: string; requestId: string; imageExtraction?: ImageExtraction },
+  request: ImportPreviewRequest & { previewHash: string; requestId: string; imageExtraction?: ImageExtraction; entityExtraction?: EntityChoice },
 ): Promise<ImportStarted> {
   return (await mutate('/api/imports', 'POST', request)) as ImportStarted;
 }
@@ -1729,6 +1729,9 @@ export type EntityCensus = {
 };
 
 export type EntitySettings = { defaultProfileId: string | null; version: number };
+
+/** Extraction approved in an import or rescan start dialog; started once that work has finished. */
+export type EntityChoice = { profileId: string; approvedUnits: number };
 
 export type ClaimDecision = 'confirm' | 'reject' | 'correct';
 
@@ -2362,7 +2365,7 @@ export async function previewRescan(
 export async function startRescan(
   collectionId: string,
   documentId: string,
-  body: { previewId: string; requestId: string },
+  body: { previewId: string; requestId: string; entityExtraction?: EntityChoice },
 ): Promise<RescanStarted> {
   return (await mutate(`${ocrPath(collectionId, documentId)}/rescan`, 'POST', body)) as RescanStarted;
 }
