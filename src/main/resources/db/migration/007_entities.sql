@@ -125,7 +125,8 @@ CREATE INDEX entity_relations_unit ON entity_relations (unit_id, text_sha256);
 CREATE TRIGGER entity_relations_attribution BEFORE INSERT OR UPDATE ON entity_relations
     FOR EACH ROW EXECUTE FUNCTION infoscry_stamp_versioned_change();
 
--- A proposal that two entities are one, stored once per pair in canonical order (entity_a < entity_b).
+-- A proposal that two entities are one, stored once per pair in canonical order (entity_a < entity_b by code
+-- point, COLLATE "C", which is also how Kotlin compares the two ids).
 CREATE TABLE entity_identity_proposals (
     collection_id TEXT NOT NULL REFERENCES collections (id) ON DELETE CASCADE,
     entity_a      TEXT NOT NULL,
@@ -139,7 +140,7 @@ CREATE TABLE entity_identity_proposals (
     updated_by    TEXT REFERENCES users (id),
     version       BIGINT NOT NULL DEFAULT 1,
     PRIMARY KEY (collection_id, entity_a, entity_b),
-    CHECK (entity_a < entity_b)
+    CHECK (entity_a COLLATE "C" < entity_b COLLATE "C")
 );
 CREATE INDEX entity_identity_proposals_b ON entity_identity_proposals (collection_id, entity_b);
 CREATE TRIGGER entity_identity_proposals_attribution BEFORE INSERT OR UPDATE ON entity_identity_proposals
