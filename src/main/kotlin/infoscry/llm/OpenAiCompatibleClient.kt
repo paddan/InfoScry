@@ -94,7 +94,7 @@ class OpenAiCompatibleClient(
             setBody(LlmJson.encodeToString(buildChatCompletionRequest(profile.model, request, stream = false)))
         }
         if (!response.status.isSuccess()) throw mapFailure(response.status.value)
-        return try { val result = LlmJson.decodeFromString<ChatCompletionResponse>(response.bodyAsText()); LlmCompletion(result.choices.firstOrNull()?.message?.content.orEmpty(), result.usage?.let { TokenUsage(it.prompt_tokens ?: 0, it.completion_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0)) }
+        return try { val result = LlmJson.decodeFromString<ChatCompletionResponse>(response.bodyAsText()); LlmCompletion(result.choices.firstOrNull()?.message?.content.orEmpty(), result.usage?.let { TokenUsage(it.prompt_tokens ?: 0, it.completion_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0), truncated = result.choices.firstOrNull()?.finish_reason == "length") }
         catch (failure: Throwable) { throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure) }
     }
 
@@ -317,7 +317,7 @@ data class ChatChunk(
 )
 
 @Serializable data class ChatCompletionResponse(val choices: List<ChatCompletionChoice> = emptyList(), val usage: ChatUsage? = null)
-@Serializable data class ChatCompletionChoice(val message: ChatMessage = ChatMessage("assistant", ""))
+@Serializable data class ChatCompletionChoice(val message: ChatMessage = ChatMessage("assistant", ""), val finish_reason: String? = null)
 
 @Serializable
 data class ChatChoice(

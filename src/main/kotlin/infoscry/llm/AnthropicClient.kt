@@ -109,7 +109,7 @@ class AnthropicClient(
             setBody(LlmJson.encodeToString(buildAnthropicMessagesRequest(profile.model, request, stream = false)))
         }
         if (!response.status.isSuccess()) throw mapFailure(response.status.value)
-        return try { val result = LlmJson.decodeFromString<AnthropicCompletionResponse>(response.bodyAsText()); LlmCompletion(result.content.firstOrNull()?.text.orEmpty(), result.usage?.let { TokenUsage(it.input_tokens ?: 0, it.output_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0)) }
+        return try { val result = LlmJson.decodeFromString<AnthropicCompletionResponse>(response.bodyAsText()); LlmCompletion(result.content.firstOrNull()?.text.orEmpty(), result.usage?.let { TokenUsage(it.input_tokens ?: 0, it.output_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0), truncated = result.stop_reason == "max_tokens") }
         catch (failure: Throwable) { throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure) }
     }
 
@@ -413,7 +413,7 @@ data class AnthropicUsage(
     val output_tokens: Long? = null,
     val cache_read_input_tokens: Long? = null,
 )
-@Serializable data class AnthropicCompletionResponse(val content: List<AnthropicContentBlock> = emptyList(), val usage: AnthropicUsage? = null)
+@Serializable data class AnthropicCompletionResponse(val content: List<AnthropicContentBlock> = emptyList(), val usage: AnthropicUsage? = null, val stop_reason: String? = null)
 
 /**
  * The one place a request becomes an Anthropic Messages envelope. The adapter sends exactly what
