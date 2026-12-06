@@ -11,6 +11,7 @@
   import DocumentRescan from './DocumentRescan.svelte';
   import StartReadingDialog from './StartReadingDialog.svelte';
   import InvestigatePanel from './InvestigatePanel.svelte';
+  import EntitiesPanel from './EntitiesPanel.svelte';
   import PromptSelect from './PromptSelect.svelte';
   import LlmAdminPanel from './LlmAdminPanel.svelte';
   import JobsPanel from './JobsPanel.svelte';
@@ -45,6 +46,7 @@
     type AskHistoryEntry,
     type Collection,
     type InvestigateEvidence,
+    type EntityLine,
     type InvestigationSummary,
     type LlmProfilePrice,
     type RetryAdmission,
@@ -90,7 +92,7 @@
   let searching = false;
   let query = '';
   let mode: SearchMode = 'HYBRID';
-  let activeMode: 'SEARCH' | 'ASK' | 'INVESTIGATE' | 'ADMIN' = 'SEARCH';
+  let activeMode: 'SEARCH' | 'ASK' | 'INVESTIGATE' | 'ENTITIES' | 'ADMIN' = 'SEARCH';
   let documentListViews = new Map<string, DocumentListViewState>();
   function updateDocumentListView(collectionId: string, state: DocumentListViewState): void {
     documentListViews = new Map(documentListViews).set(collectionId, state);
@@ -667,7 +669,7 @@
     if (query.trim() !== '') void runSearch();
   }
 
-  function selectMode(modeName: 'SEARCH' | 'ASK' | 'INVESTIGATE' | 'ADMIN'): void {
+  function selectMode(modeName: 'SEARCH' | 'ASK' | 'INVESTIGATE' | 'ENTITIES' | 'ADMIN'): void {
     if (activeMode !== modeName) closeSourceSheetWithoutFocus();
     // Admin may have measured a profile's tool calling; the Investigate select must show that, not the start-up read.
     if (modeName === 'INVESTIGATE' && activeMode === 'ADMIN') void refreshInvestigateProfiles();
@@ -700,7 +702,7 @@
   $: investigateRemedy = selectedInvestigateProfile === null ? null : toolCallingRemedy(toolCallingState(selectedInvestigateProfile));
 
   function handleTabKeydown(event: KeyboardEvent): void {
-    const tabs: ('SEARCH' | 'ASK' | 'INVESTIGATE' | 'ADMIN')[] = ['SEARCH', 'ASK', 'INVESTIGATE', 'ADMIN'];
+    const tabs: ('SEARCH' | 'ASK' | 'INVESTIGATE' | 'ENTITIES' | 'ADMIN')[] = ['SEARCH', 'ASK', 'INVESTIGATE', 'ENTITIES', 'ADMIN'];
     const current = tabs.indexOf(activeMode);
     let next = current;
     if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
@@ -777,6 +779,23 @@
   function openInvestigationSource(evidence: InvestigateEvidence): Promise<void> {
     return openEvidence(evidence, evidenceHit(evidence));
   }
+
+  /** One line of an entity page, opened at its unit; on the text it was extracted from when that text has changed since. */
+  function openEntityLine(line: EntityLine): Promise<void> {
+    const evidence: AskEvidence = {
+      id: line.claimId,
+      documentId: line.documentId,
+      unitId: line.unitId,
+      locator: null,
+      locatorLabel: line.locatorLabel,
+      documentTitle: line.documentTitle,
+      excerpt: line.excerpt,
+      ...(line.textChanged && line.revisionId ? { revisionId: line.revisionId } : {}),
+    };
+    return openEvidence(evidence, evidenceHit(evidence));
+  }
+
+  $: entityCollection = collections.find((entry) => entry.id === selectedCollectionId) ?? null;
 
   /** The viewer's own row for one piece of saved evidence; its revision and excerpt are applied by [openEvidence]. */
   function evidenceHit(evidence: AskEvidence): SearchHit {
@@ -994,6 +1013,7 @@
           <button id="tab-search" role="tab" aria-selected={activeMode === 'SEARCH'} aria-controls="panel-search" tabindex={activeMode === 'SEARCH' ? 0 : -1} onclick={() => selectMode('SEARCH')}><span aria-hidden="true">⌕</span> Search</button>
           <button id="tab-ask" role="tab" aria-selected={activeMode === 'ASK'} aria-controls="panel-ask" tabindex={activeMode === 'ASK' ? 0 : -1} onclick={() => selectMode('ASK')}><span aria-hidden="true">✦</span> Ask</button>
           <button id="tab-investigate" role="tab" aria-selected={activeMode === 'INVESTIGATE'} aria-controls="panel-investigate" tabindex={activeMode === 'INVESTIGATE' ? 0 : -1} onclick={() => selectMode('INVESTIGATE')}><span aria-hidden="true">◎</span> Investigate</button>
+          <button id="tab-entities" role="tab" aria-selected={activeMode === 'ENTITIES'} aria-controls="panel-entities" tabindex={activeMode === 'ENTITIES' ? 0 : -1} onclick={() => selectMode('ENTITIES')}><span aria-hidden="true">◇</span> People & places</button>
           <button id="tab-admin" role="tab" aria-selected={activeMode === 'ADMIN'} aria-controls="panel-admin" tabindex={activeMode === 'ADMIN' ? 0 : -1} onclick={() => selectMode('ADMIN')}><span aria-hidden="true">⚙</span> Admin</button>
         </div>
       </nav>
@@ -1076,6 +1096,11 @@
             <p>Configure the LLM profiles Ask, Investigate and OCR can use. A profile that passes the image check can also read scanned pages. API keys stay in environment variables.</p>
           {/if}
         </div>
+      {:else if activeMode === 'ENTITIES'}
+        <div class="sidebar-note">
+          <span class="eyebrow">PEOPLE & PLACES</span>
+          <p>People, organizations, places and events named in the collection, each with the passages that name them. ○ marks what nobody has reviewed yet.</p>
+        </div>
       {:else}
         <div class="sidebar-note">
           <span class="eyebrow">{activeMode === 'ASK' ? 'GROUNDED ANSWERS' : 'RESEARCH MODE'}</span>
@@ -1137,7 +1162,7 @@
   <main class="workspace workspace-area">
     {#if activeMode !== 'ADMIN'}
       <header class="workspace-header">
-        <div><span class="eyebrow">{activeMode === 'SEARCH' ? 'DISCOVER' : activeMode === 'ASK' ? 'ANSWER' : 'EXPLORE'}</span><h1 bind:this={workspaceHeading} tabindex="-1">{activeMode === 'INVESTIGATE' ? 'Investigate' : activeMode === 'ASK' ? 'Ask your archive' : 'Search your archive'}</h1></div>
+        <div><span class="eyebrow">{activeMode === 'SEARCH' ? 'DISCOVER' : activeMode === 'ASK' ? 'ANSWER' : activeMode === 'ENTITIES' ? 'CONNECT' : 'EXPLORE'}</span><h1 bind:this={workspaceHeading} tabindex="-1">{activeMode === 'INVESTIGATE' ? 'Investigate' : activeMode === 'ENTITIES' ? 'People & places' : activeMode === 'ASK' ? 'Ask your archive' : 'Search your archive'}</h1></div>
       </header>
     {:else}
       <header class="workspace-header">
@@ -1298,6 +1323,13 @@
 
     {#key selectedCollectionId}
       <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" hidden={activeMode !== 'ASK'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<AskPanel collectionId={selectedCollectionId} bind:askProfile bind:availableProfiles={askProfiles} bind:profileStatus={askProfileStatus} bind:conversationId={askConversationId} entries={askEntries} onAnswerStored={handleAskStored} onAskStarted={handleAskStarted} onAnswerFinished={handleAskFinished} prompt={askPrompt} onPromptRefused={() => askPromptSelect?.reload()} onOpenSource={(evidence) => openEvidence(evidence, evidenceHit(evidence))} /></div>
+      <div id="panel-entities" role="tabpanel" aria-labelledby="tab-entities" hidden={activeMode !== 'ENTITIES'}>
+        {#if activeMode === 'ENTITIES' && entityCollection !== null}
+          <EntitiesPanel collectionId={entityCollection.id} collectionName={entityCollection.name} canEdit={entityCollection.callerRole !== 'READER'} onOpenLine={openEntityLine} />
+        {:else if activeMode === 'ENTITIES'}
+          <p>Select a collection first.</p>
+        {/if}
+      </div>
       <div id="panel-investigate" role="tabpanel" aria-labelledby="tab-investigate" hidden={activeMode !== 'INVESTIGATE'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<InvestigatePanel collectionId={selectedCollectionId} bind:conversationId={investigateConversationId} onConversationStarted={handleInvestigationStarted} onConversationFinished={handleInvestigationFinished} onWorkingChanged={handleInvestigateWorking} effortLevel={investigateEffort} onResolvedLimits={handleResolvedLimits} bind:profile={investigateProfile} bind:availableProfiles={investigateProfiles} bind:profileStatus={investigateProfileStatus} prompt={investigatePrompt} onPromptRefused={() => investigatePromptSelect?.reload()} onOpenSource={openInvestigationSource} /></div>
     {/key}
     </div>
