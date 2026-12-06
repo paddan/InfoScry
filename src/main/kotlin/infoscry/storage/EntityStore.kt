@@ -25,6 +25,9 @@ data class StoredExtraction(val outcome: String, val failureCount: Int, val answ
 
 data class CommitResult(val mentions: Int, val relations: Int, val proposals: Int)
 
+/** The collection's entity settings and the collection version they were read at. */
+data class EntitySettings(val defaultProfileId: String?, val version: Long)
+
 /**
  * The extracted claims of a collection: raw answers per unit text, mentions, relations, entities and identity
  * proposals.
@@ -148,6 +151,38 @@ class EntityStore(private val database: Database) {
             statement.executeQuery().use { it.next() }
         }
     }
+
+    /** The collection's default extraction profile and the collection version it was read at. */
+    fun settings(collectionId: CollectionId): EntitySettings = database.read { connection -> readSettings(connection, collectionId, forUpdate = false) }
+
+    /**
+     * Sets the collection's default extraction profile. Setting the value it already has changes nothing, whatever
+     * version the caller holds; a different value needs the collection's current version (409 `EDIT_CONFLICT`).
+     */
+    fun setDefaultProfile(collectionId: CollectionId, profileId: String?, expectedVersion: Long?): EntitySettings =
+        database.transaction { connection ->
+            val existing = readSettings(connection, collectionId, forUpdate = true)
+            if (existing.defaultProfileId == profileId) return@transaction existing
+            infoscry.domain.requireVersion(expectedVersion, existing.version, null)
+            connection.prepareStatement("UPDATE collections SET default_entity_profile_id = ?, updated_at = ? WHERE id = ?").use { statement ->
+                statement.setString(1, profileId)
+                statement.setString(2, Instants.now())
+                statement.setString(3, collectionId.value)
+                statement.executeUpdate()
+            }
+            readSettings(connection, collectionId, forUpdate = false)
+        }
+
+    private fun readSettings(connection: Connection, collectionId: CollectionId, forUpdate: Boolean): EntitySettings =
+        connection.prepareStatement(
+            "SELECT default_entity_profile_id, version FROM collections WHERE id = ?" + if (forUpdate) " FOR UPDATE" else "",
+        ).use { statement ->
+            statement.setString(1, collectionId.value)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) throw NoSuchElementException("no collection with id ${collectionId.value}")
+                EntitySettings(rows.getString(1), rows.getLong(2))
+            }
+        }
 
     // ---- writing ----
 
