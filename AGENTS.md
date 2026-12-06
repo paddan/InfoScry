@@ -12,6 +12,7 @@ Ask's per-collection prompt choice is covered there too.
 Investigate's browser flow is covered by `InvestigateBrowserAcceptanceTest`.
 Collection corrections are covered by `CorrectionsBrowserAcceptanceTest`.
 The collection glossary is covered by `GlossaryBrowserAcceptanceTest`.
+People, places and events are covered by `EntitiesBrowserAcceptanceTest`.
 Sign-in, membership and attribution are covered by `MultiUserBrowserAcceptanceTest`.
 The images browser flow is covered by `ImagesBrowserAcceptanceTest`.
 These browser tests sign in first and use local fake providers and embeddings,

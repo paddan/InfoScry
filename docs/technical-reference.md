@@ -443,6 +443,52 @@ The [design](specs/2026-10-23-collection-glossary-design.md) is implemented.
   `infoscry collection glossary list|add|remove`.
 - Terms are user content and stay out of logs and error messages.
 
+## People, places and events
+
+The [design](specs/2026-12-06-entity-extraction-design.md) is implemented (core types only; per-collection
+extensions are phase 2).
+
+- **Storage** (migration 007). `entity_extractions` keeps each unit's raw answer per
+  `(unit_id, text_sha256, schema_version)` with `DONE`/`FAILED` and a failure count, so no unit text is sent twice.
+  `entities`, `entity_mentions` and `entity_relations` hold claims with a verbatim excerpt and a review status
+  (`UNREVIEWED`, `CONFIRMED`, `CORRECTED`, `REJECTED`, `OUTDATED`; a correction keeps `original_json`).
+  `entity_identity_proposals` (`SAME_NAME` or `GLOSSARY`; `PROPOSED`, `ACCEPTED`, `REJECTED`; pair stored in
+  `COLLATE "C"` order) and `entity_redirects` (a merged or removed id; `to_id` null means gone). `entity_followups`
+  holds the extraction an import or rescan start dialog approved, keyed by import job or rescan operation id.
+  Every table cascades from its collection; versioned rows carry attribution triggers.
+- **Identity.** Claim ids are UUID v5 over unit, text hash, schema, answer SHA-256, kind and position, so
+  committing the same answer twice changes nothing. Within a document a type and match key (`GlossaryRules.key`)
+  name one entity; across documents the same key is a `SAME_NAME` proposal, and glossary groups merge as accepted
+  `GLOSSARY` proposals after each run. A rejected pair is never proposed or merged again; a split records one.
+  Merging moves mentions to the busier entity, rewrites redirects in one hop and retargets open proposals.
+- **Changed text.** A unit whose text hash changed has its unreviewed claims replaced; reviewed ones become
+  `OUTDATED`. *Keep* moves the decision to a matching new claim or restores the claim when its excerpt is still
+  in the text (otherwise `409 SOURCE_TEXT_CHANGED`); *Discard* rejects it.
+- **Job.** `ENTITY_EXTRACTION` runs in its own lane (`JobConcurrency.entityExtractions = 1`), four units at a
+  time, each committed in its own stage. Payload: `profileId`, optional `documentIds`, `again`, `maxUnits` (the
+  approved cap). Units of documents being read (an active OCR operation) are skipped; a unit that failed twice is
+  left out. Failure codes: `TRUNCATED`, `REFUSED`, `TIMEOUT`, `PROFILE_UNAVAILABLE`, `ENTITY_EXTRACTION_INVALID`;
+  a run where every unit was `PROFILE_UNAVAILABLE` fails. Long units are read in windows split at blank lines.
+  Starting again joins a queued or running job covering the same scope; a request id answers with its job. An
+  import or rescan with an approved extraction starts it once at the end with request id `entities:<owner id>`;
+  a follow-up that cannot start is logged by code and never fails that work.
+- **API.** `GET/POST /api/collections/{id}/entities/extraction` (census; start with `approvedUnits ≥ 1`),
+  `GET …/extraction/run`, `POST …/extraction/cancel`, `GET/PUT …/entities/settings` (default profile, collection
+  version; `409 EDIT_CONFLICT`), `GET …/entities` (list: `type`, `name`, `reviewedOnly`, `offset`, `limit`),
+  `GET …/entities/review`, `GET …/entities/{entityId}` (follows redirects; `404 ENTITY_GONE` for a removed one),
+  `POST …/mentions|relations/{id}/review` (`confirm`, `reject`, `correct` with `fields`; row `version`),
+  `POST …/proposals/review`, `POST …/proposals/accept-name`, `POST …/outdated/{claimId}/keep|discard`,
+  `POST …/entities/{entityId}/split`. Readers read; editors decide. `POST /api/imports` and the rescan admission
+  accept `entityExtraction: {profileId, approvedUnits}`. Lists never show rejected or outdated claims, nor an
+  entity without a visible mention.
+- **Investigate.** With a `DONE` extraction in the collection, Investigate also offers `find_entities`,
+  `entity_profile` and `entity_connections` (two steps through up to five shared entities). Their results carry
+  unit ids, excerpts and review status but no evidence, so they cannot be cited; core rule 7 says to read a
+  passage before citing it. Results are bounded by `maxResultBytes`, shortening excerpts before dropping rows.
+- **CLI.** `infoscry collection entities extract|list`; `infoscry import … --extract-entities <profile|none>
+  [--approve-units <n>]`.
+- Names, excerpts, prompts and answers stay out of logs and error messages.
+
 ## Privacy and API boundaries
 
 Originals, extracted text, embeddings, indexes and saved conversations stay

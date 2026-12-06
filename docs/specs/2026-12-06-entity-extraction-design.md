@@ -1,6 +1,7 @@
 # People, places and events
 
-Status: design approved by the owner on 2026-12-06 (pending: this written version); not implemented.
+Status: approved by the owner on 2026-12-06; implemented 2026-12-06 (core types; phase 2 open). Builder's calls are
+recorded in the [technical reference](../technical-reference.md#people-places-and-events).
 
 ## Goal
 

@@ -262,6 +262,27 @@ name, two spellings. Nothing in the text is changed.
 - Ask and Investigate are told which of the groups their question and the sent
   excerpts name, so the model treats the names as the same thing.
 
+## People, places and events
+
+The **People & places** tab lists the people, organizations, places and events a collection's text names, each
+with the passages that name them.
+
+- **Extract people, places and events…** (in the tab, or next to *Find images in all documents…* in the
+  collection panel) opens a dialog: choose an LLM profile (the collection default pre-fills it; *Make this the
+  collection default* changes it), see how many passages will be read, how many are already current and the
+  estimated cost, and approve sending them. *Extract again* reads current passages again. Starting while a run is
+  going shows that run.
+- The import and *Scan again* dialogs offer *Extract people, places and events with: None | <profile>*. The
+  extraction starts once the documents are read, for those documents only.
+- The list filters by name and type; *Reviewed only* hides what nobody has confirmed. An entity page shows the
+  other names it goes by, a timeline (dated relations and events, then *date unknown*), connections and every
+  mention grouped by document. ○ is unreviewed, ● reviewed. Each line opens its passage in the document viewer;
+  a line from text that has changed since says *text changed since extraction* and opens the text it came from.
+- Editors confirm, correct or reject a line. A stale page answers *Someone changed this; showing the current
+  version.* **Review** lists the same name found in different documents (*Same*, *Different*, or *Accept all*)
+  and claims whose source text changed (*Keep* or *Discard*). Readers see everything and change nothing.
+- Investigate can look up people, places and events to find where to read, but it cites only passages it has read.
+
 ## Delete documents or collections
 
 - **Delete** removes one document after confirmation.

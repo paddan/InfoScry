@@ -24,6 +24,9 @@ provides a web reader and a command-line interface that talks to the server.
   collection with a standing list of corrections; the reading is kept underneath.
 - Keep a glossary of names with the same meaning (*Sthlm* and *Stockholm*): a
   search for one finds the others, and Ask and Investigate are told they match.
+- Extract the people, organizations, places and events the documents name, with
+  a timeline and connections per entity, review them, and let Investigate use
+  them to find where to read.
 
 ## Get started
 
@@ -140,6 +143,14 @@ evidence name within the request budget. See the
 [design](docs/specs/2026-10-23-collection-glossary-design.md) and
 [usage](docs/usage.md#names-with-the-same-meaning). `GlossaryBrowserAcceptanceTest`
 covers settings-to-search against fake embeddings.
+
+People, places and events are implemented: an LLM extracts mentions and
+relations per passage with verbatim excerpts, from a collection job or after an
+import or rescan, and editors review claims and same-name identities. Investigate
+gets three non-citable lookup tools. See the
+[design](docs/specs/2026-12-06-entity-extraction-design.md) and
+[usage](docs/usage.md#people-places-and-events). `EntitiesBrowserAcceptanceTest`
+covers extract-review-open against a fake provider.
 
 The server runs on macOS arm64 (CoreML embeddings), with Postgres in Docker. CI,
 distributable packaging and a containerized application are outside the current
