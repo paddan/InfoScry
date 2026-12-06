@@ -789,7 +789,7 @@
       locator: null,
       locatorLabel: line.locatorLabel,
       documentTitle: line.documentTitle,
-      excerpt: line.excerpt,
+      // No saved excerpt: the line is a pointer, so the viewer reads the unit itself rather than a citation's copy.
       ...(line.textChanged && line.revisionId ? { revisionId: line.revisionId } : {}),
     };
     return openEvidence(evidence, evidenceHit(evidence));
