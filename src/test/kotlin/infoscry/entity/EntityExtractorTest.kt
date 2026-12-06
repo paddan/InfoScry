@@ -59,6 +59,24 @@ class EntityExtractorTest {
     }
 
     @Test
+    fun `a transport timeout or a broken connection fails the unit instead of the job`() = runBlocking {
+        val timedOut = ScriptedClient(listOf({ throw io.ktor.client.plugins.HttpRequestTimeoutException("http://127.0.0.1/v1/chat/completions", 15_000) }))
+        assertEquals(ExtractionOutcome.Failed("ENTITY_EXTRACTION_TIMEOUT"), EntityExtractor(timedOut, 10_000).extract(input("x")))
+        val refused = ScriptedClient(listOf({ throw java.net.ConnectException("refused") }))
+        assertEquals(ExtractionOutcome.Failed("ENTITY_PROFILE_UNAVAILABLE"), EntityExtractor(refused, 10_000).extract(input("x")))
+    }
+
+    @Test
+    fun `the extraction client does not cut a slow answer at the engine default`() {
+        val profile = infoscry.llm.LlmProfile(
+            id = "p", name = "p", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "m", contextWindow = 1_000,
+            maxOutputTokens = 100, inputPricePerMillion = 0.0, outputPricePerMillion = 0.0, cacheReadPricePerMillion = 0.0,
+            enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
+        )
+        assertEquals(0L, infoscry.llm.LlmClients.completionEngineRequestTimeoutMillis(profile))
+    }
+
+    @Test
     fun `a slow provider fails with ENTITY_EXTRACTION_TIMEOUT`() = runBlocking {
         val slow = object : LlmCompletionClient {
             override suspend fun complete(request: LlmRequest): LlmCompletion {

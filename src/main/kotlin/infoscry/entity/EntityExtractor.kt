@@ -64,10 +64,16 @@ class EntityExtractor(
         )
         val completion = try {
             withTimeoutOrNull(timeout) { client.complete(request) } ?: return WindowResult.Failure(TIMEOUT)
+        } catch (_: io.ktor.client.plugins.HttpRequestTimeoutException) {
+            // Checked first: a transport timeout is this unit's outcome, never the run's.
+            return WindowResult.Failure(TIMEOUT)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: LlmError) {
             return WindowResult.Failure(codeOf(failure))
+        } catch (_: java.io.IOException) {
+            // The endpoint could not be reached or dropped the connection: the profile is not usable now.
+            return WindowResult.Failure(PROFILE_UNAVAILABLE)
         }
         if (completion.truncated) return WindowResult.Failure(TRUNCATED)
         if (completion.text.isBlank()) return WindowResult.Failure(REFUSED)
