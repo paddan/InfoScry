@@ -132,22 +132,12 @@ val ACCESS_RULES: Map<Pair<HttpMethod, String>, AccessRule> = buildMap {
     rule(delete, "/api/collections/{id}/glossary/{groupId}", AccessRule.InCollection(EDITOR))
 
     // People, places and events.
-    rule(get, "/api/collections/{id}/entities", AccessRule.InCollection(READER))
-    rule(get, "/api/collections/{id}/entities/review", AccessRule.InCollection(READER))
     rule(get, "/api/collections/{id}/entities/settings", AccessRule.InCollection(READER))
     rule(put, "/api/collections/{id}/entities/settings", AccessRule.InCollection(EDITOR))
     rule(get, "/api/collections/{id}/entities/extraction", AccessRule.InCollection(READER))
     rule(post, "/api/collections/{id}/entities/extraction", AccessRule.InCollection(EDITOR))
     rule(get, "/api/collections/{id}/entities/extraction/run", AccessRule.InCollection(READER))
     rule(post, "/api/collections/{id}/entities/extraction/cancel", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/mentions/{mentionId}/review", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/relations/{relationId}/review", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/proposals/review", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/proposals/accept-name", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/outdated/{claimId}/keep", AccessRule.InCollection(EDITOR))
-    rule(post, "/api/collections/{id}/entities/outdated/{claimId}/discard", AccessRule.InCollection(EDITOR))
-    rule(get, "/api/collections/{id}/entities/{entityId}", AccessRule.InCollection(READER))
-    rule(post, "/api/collections/{id}/entities/{entityId}/split", AccessRule.InCollection(EDITOR))
 
     // Documents and their sources.
     rule(get, "/api/collections/{id}/documents", AccessRule.InCollection(READER))
