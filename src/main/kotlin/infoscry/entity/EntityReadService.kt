@@ -91,8 +91,33 @@ data class OutdatedClaim(val claim: EntityLine, val newClaims: List<EntityLine>)
 @Serializable
 data class ReviewQueue(val names: List<NameProposals>, val outdated: List<OutdatedClaim>)
 
-/** Lists, profiles and review queues of a collection's extracted people, places and events. */
-class EntityReadService(private val store: EntityReadStore) {
+@Serializable
+data class ViaEntity(val entityId: String, val name: String)
+
+/** How two entities connect: the units both occur in, the relations between them, and entities linking them. */
+@Serializable
+data class EntityConnections(
+    val entityId: String,
+    val otherEntityId: String,
+    val sharedUnits: List<EntityLine>,
+    val relations: List<EntityLine>,
+    val via: List<ViaEntity>,
+)
+
+/**
+ * Lists, profiles and review queues of a collection's extracted people, places and events. [hasDoneExtraction]
+ * answers whether a collection has anything extracted at all, which decides whether Investigate offers its tools.
+ */
+class EntityReadService(
+    private val store: EntityReadStore,
+    private val hasDoneExtraction: (CollectionId) -> Boolean = { false },
+) {
+
+    fun available(collectionId: CollectionId): Boolean = hasDoneExtraction(collectionId)
+
+    /** Null when either id names nothing in the collection (a merged id follows its merge). */
+    fun connections(collectionId: CollectionId, a: EntityId, b: EntityId, reviewedOnly: Boolean): EntityConnections? =
+        store.connections(collectionId, a, b, statuses(reviewedOnly))
 
     fun list(collectionId: CollectionId, type: EntityType?, name: String?, reviewedOnly: Boolean, offset: Int, limit: Int): EntityPage {
         val page = store.list(collectionId, type, name, statuses(reviewedOnly), offset.coerceAtLeast(0), limit.coerceIn(1, MAX_LIMIT))

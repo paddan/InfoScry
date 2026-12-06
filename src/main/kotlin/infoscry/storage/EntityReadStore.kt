@@ -3,8 +3,10 @@ package infoscry.storage
 import infoscry.domain.CollectionId
 import infoscry.domain.SourceLocation
 import infoscry.entity.ClaimStatus
+import infoscry.entity.EntityConnections
 import infoscry.entity.EntityId
 import infoscry.entity.EntityLine
+import infoscry.entity.ViaEntity
 import infoscry.entity.EntityListRow
 import infoscry.entity.EntityType
 import java.sql.Connection
@@ -130,6 +132,71 @@ class EntityReadStore(private val database: Database) {
             statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.getString(1)) } }
         }
         EntityLookup.Found(EntityFacts(entity, row.first, row.second, row.third, mentions, relations, coOccurring, glossary))
+    }
+
+    /** The units [first] and [second] share, the relations between them, and up to five entities linking both. */
+    fun connections(collectionId: CollectionId, first: EntityId, second: EntityId, statuses: Set<ClaimStatus>): EntityConnections? =
+        database.read { connection ->
+            val a = resolve(connection, collectionId, first.value)?.getOrNull() ?: return@read null
+            val b = resolve(connection, collectionId, second.value)?.getOrNull() ?: return@read null
+            val visible = connection.createArrayOf("text", statuses.map { it.name }.toTypedArray())
+            val shared = connection.prepareStatement(
+                "SELECT ${lineColumns("m1")}, m1.name AS other_name, NULL AS label, m2.entity_id AS other_entity, m1.time_text, m1.date_from, " +
+                    "m1.date_to, m1.clock_from FROM entity_mentions m1 JOIN entity_mentions m2 ON m2.unit_id = m1.unit_id " +
+                    "AND m2.text_sha256 = m1.text_sha256 ${lineJoins("m1")} WHERE m1.entity_id = ? AND m2.entity_id = ? " +
+                    "AND m1.status = ANY (?) AND m2.status = ANY (?) ORDER BY m1.unit_id, m1.position LIMIT 20",
+            ).use { statement ->
+                statement.setString(1, a)
+                statement.setString(2, b)
+                statement.setArray(3, visible)
+                statement.setArray(4, visible)
+                statement.executeQuery().use { rows ->
+                    val seen = HashSet<String>()
+                    buildList { while (rows.next()) rows.toLine("MENTION").takeIf { seen.add(it.unitId) }?.let(::add) }
+                }
+            }
+            val relations = connection.prepareStatement(
+                "SELECT ${lineColumns("r")}, o.name AS other_name, r.label, o.entity_id AS other_entity, r.time_text, r.date_from, r.date_to, r.clock_from " +
+                    "FROM entity_relations r JOIN entity_mentions s ON s.id = r.subject_mention_id JOIN entity_mentions o ON o.id = r.object_mention_id " +
+                    "${lineJoins("r")} WHERE ((s.entity_id = ? AND o.entity_id = ?) OR (s.entity_id = ? AND o.entity_id = ?)) AND r.status = ANY (?) LIMIT 20",
+            ).use { statement ->
+                statement.setString(1, a)
+                statement.setString(2, b)
+                statement.setString(3, b)
+                statement.setString(4, a)
+                statement.setArray(5, visible)
+                statement.executeQuery().use { rows -> buildList { while (rows.next()) add(rows.toLine("RELATION")) } }
+            }
+            val via = connection.prepareStatement(
+                "SELECT e.id, e.display_name FROM entities e WHERE e.id IN (${neighbours()}) AND e.id IN (${neighbours()}) " +
+                    "AND e.id NOT IN (?, ?) ORDER BY e.display_name, e.id LIMIT 5",
+            ).use { statement ->
+                var index = bindNeighbours(statement, 1, a, visible)
+                index = bindNeighbours(statement, index, b, visible)
+                statement.setString(index, a)
+                statement.setString(index + 1, b)
+                statement.executeQuery().use { rows -> buildList { while (rows.next()) add(ViaEntity(rows.getString(1), rows.getString(2))) } }
+            }
+            EntityConnections(a, b, shared, relations, via)
+        }
+
+    /** Entities sharing a unit or a relation with one entity: binds the entity id and visible statuses, see [bindNeighbours]. */
+    private fun neighbours() =
+        "SELECT m2.entity_id FROM entity_mentions m1 JOIN entity_mentions m2 ON m2.unit_id = m1.unit_id AND m2.text_sha256 = m1.text_sha256 " +
+            "WHERE m1.entity_id = ? AND m1.status = ANY (?) AND m2.status = ANY (?) " +
+            "UNION SELECT CASE WHEN s.entity_id = ? THEN o.entity_id ELSE s.entity_id END FROM entity_relations r " +
+            "JOIN entity_mentions s ON s.id = r.subject_mention_id JOIN entity_mentions o ON o.id = r.object_mention_id " +
+            "WHERE (s.entity_id = ? OR o.entity_id = ?) AND r.status = ANY (?)"
+
+    private fun bindNeighbours(statement: java.sql.PreparedStatement, start: Int, entity: String, visible: java.sql.Array): Int {
+        statement.setString(start, entity)
+        statement.setArray(start + 1, visible)
+        statement.setArray(start + 2, visible)
+        statement.setString(start + 3, entity)
+        statement.setString(start + 4, entity)
+        statement.setString(start + 5, entity)
+        statement.setArray(start + 6, visible)
+        return start + 7
     }
 
     /** Outdated claims and the new unreviewed claims of their unit, for the review list. */

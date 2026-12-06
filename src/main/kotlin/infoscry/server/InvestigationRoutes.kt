@@ -436,6 +436,7 @@ private fun investigationService(
             collectionId, context.search, context.content, context.documents,
             activeRevisionId = context.revisions::activeRevisionId,
             structured = StructuredEvidenceSource(context.content, context.paths),
+            entities = context.entityReadService,
         ),
         prompt = PromptService(),
         streamingClient = { selected ->
