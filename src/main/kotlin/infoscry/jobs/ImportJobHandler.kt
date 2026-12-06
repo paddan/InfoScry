@@ -865,6 +865,7 @@ class ImportJobHandler internal constructor(
                             source = context.entityUnits,
                             profiles = { id -> context.llm.findById(id) },
                             language = { id -> context.collections.get(id)?.ocrLanguages ?: "" },
+                            afterRun = { id -> context.entityReviewService.applyGlossary(id) },
                         ),
                         JobType.CORRECTIONS to CorrectionJobHandler(
                             revisions = context.revisions,

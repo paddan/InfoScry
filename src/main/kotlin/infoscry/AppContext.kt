@@ -486,6 +486,14 @@ class AppContext private constructor(
         )
     }
 
+    /** Review of extracted claims and of identities across documents. */
+    val entityReviewService: infoscry.entity.EntityReviewService by lazy {
+        infoscry.entity.EntityReviewService(
+            infoscry.storage.EntityReviewStore(database),
+            currentText = { unit -> content.readUnit(unit)?.extractedText },
+        )
+    }
+
     /** A collection's glossary: names with the same meaning, for search and for Ask and Investigate. */
     val glossaryService: GlossaryService = GlossaryService(
         store = GlossaryStore(database),
