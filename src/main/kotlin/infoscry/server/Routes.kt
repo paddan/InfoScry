@@ -333,6 +333,7 @@ fun Application.configureRoutes(
             imageRescanRoutes(context)
             entityExtractionRoutes(context)
             entityReviewRoutes(context)
+            entityReadRoutes(context)
 
             glossaryRoutes(context)
 

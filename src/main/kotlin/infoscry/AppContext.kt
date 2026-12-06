@@ -486,6 +486,11 @@ class AppContext private constructor(
         )
     }
 
+    /** Lists, profiles and review queues of extracted people, places and events. */
+    val entityReadService: infoscry.entity.EntityReadService by lazy {
+        infoscry.entity.EntityReadService(infoscry.storage.EntityReadStore(database))
+    }
+
     /** Review of extracted claims and of identities across documents. */
     val entityReviewService: infoscry.entity.EntityReviewService by lazy {
         infoscry.entity.EntityReviewService(

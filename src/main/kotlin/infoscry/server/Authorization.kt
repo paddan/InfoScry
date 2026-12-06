@@ -132,6 +132,9 @@ val ACCESS_RULES: Map<Pair<HttpMethod, String>, AccessRule> = buildMap {
     rule(delete, "/api/collections/{id}/glossary/{groupId}", AccessRule.InCollection(EDITOR))
 
     // People, places and events.
+    rule(get, "/api/collections/{id}/entities", AccessRule.InCollection(READER))
+    rule(get, "/api/collections/{id}/entities/review", AccessRule.InCollection(READER))
+    rule(get, "/api/collections/{id}/entities/{entityId}", AccessRule.InCollection(READER))
     rule(get, "/api/collections/{id}/entities/settings", AccessRule.InCollection(READER))
     rule(put, "/api/collections/{id}/entities/settings", AccessRule.InCollection(EDITOR))
     rule(get, "/api/collections/{id}/entities/extraction", AccessRule.InCollection(READER))
