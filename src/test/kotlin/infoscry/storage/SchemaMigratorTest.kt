@@ -50,7 +50,7 @@ class SchemaMigratorTest {
             SchemaMigrator(database).migrate()
 
             assertEquals(SchemaMigrator.SUPPORTED_VERSION, database.schemaVersion())
-            assertEquals(6, SchemaMigrator.SUPPORTED_VERSION)
+            assertEquals(7, SchemaMigrator.SUPPORTED_VERSION)
             assertEquals(SchemaMigrator.SUPPORTED_VERSION, count(database, "schema_version"), "one row per applied step")
         }
     }
@@ -113,8 +113,8 @@ class SchemaMigratorTest {
                 }
             }
 
-            SchemaMigrator(database).migrate()
-            SchemaMigrator(database).migrate()
+            SchemaMigrator(database).migrate(upTo = 6)
+            SchemaMigrator(database).migrate(upTo = 6)
 
             assertEquals(6, database.schemaVersion())
             assertEquals(1, count(database, "collections"))
@@ -546,8 +546,8 @@ class SchemaMigratorTest {
                 }
             }
 
-            SchemaMigrator(database).migrate()
-            SchemaMigrator(database).migrate()
+            SchemaMigrator(database).migrate(upTo = 6)
+            SchemaMigrator(database).migrate(upTo = 6)
 
             assertEquals(6, database.schemaVersion())
             database.transaction { connection ->
@@ -559,6 +559,43 @@ class SchemaMigratorTest {
                 }
             }
             assertEquals(2, count(database, "jobs"))
+        }
+    }
+
+    @Test
+    fun `version seven adds the entity tables and keeps rows`() {
+        newDatabase().use { database ->
+            SchemaMigrator(database).migrate(upTo = 6)
+            database.transaction { connection ->
+                connection.createStatement().use {
+                    it.executeUpdate(
+                        "INSERT INTO collections (id, name, created_at, updated_at) " +
+                            "VALUES ('c', 'C', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                }
+            }
+
+            SchemaMigrator(database).migrate()
+            SchemaMigrator(database).migrate()
+
+            assertEquals(7, database.schemaVersion())
+            assertEquals(7, SchemaMigrator.SUPPORTED_VERSION)
+            assertEquals(1, count(database, "collections"))
+            for (table in listOf("entity_extractions", "entities", "entity_redirects", "entity_mentions", "entity_relations", "entity_identity_proposals")) {
+                assertEquals(0, count(database, table))
+            }
+            database.transaction { connection ->
+                connection.createStatement().use {
+                    it.executeQuery("SELECT default_entity_profile_id FROM collections WHERE id = 'c'").use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals(null, rows.getString(1))
+                    }
+                    it.executeUpdate(
+                        "INSERT INTO jobs (id, collection_id, type, state, created_at, updated_at) " +
+                            "VALUES ('e', 'c', 'ENTITY_EXTRACTION', 'QUEUED', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                }
+            }
         }
     }
 
