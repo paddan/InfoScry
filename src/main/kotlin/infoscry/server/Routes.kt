@@ -416,7 +416,7 @@ fun Application.configureRoutes(
                     )
                     request.entityExtraction?.let { choice ->
                         val collectionId = job.collectionId ?: context.collectionService.requireActiveByNameOrId(request.collection).id
-                        context.entityStore.recordFollowup(job.id.value, collectionId, choice.profileId, choice.approvedUnits)
+                        context.recordImportFollowup(job.id, collectionId, choice)
                     }
                     call.respondJson(
                         HttpStatusCode.Accepted,

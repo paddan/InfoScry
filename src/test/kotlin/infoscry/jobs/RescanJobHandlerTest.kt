@@ -1,5 +1,6 @@
 package infoscry.jobs
 
+import infoscry.server.recordRescanFollowup
 import infoscry.correction.CorrectionRuleInput
 import infoscry.AppContext
 import infoscry.chunk.Chunker
@@ -119,6 +120,28 @@ class RescanJobHandlerTest {
                 assertEquals(3, payload.maxUnits)
                 // A repeated attempt finishing again starts nothing twice.
                 runBlocking { context.entityExtractionService.startFollowup(operationId, CollectionId("default"), listOf(picture.documentId)) }
+                assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    @Test
+    fun `a follow-up recorded after its rescan already finished still starts the extraction once`() {
+        withHarness { harness ->
+            val picture = harness.importPicture(text = "first reading")
+            var operationId = ""
+            val result = harness.rescan(picture, engine = FakePageEngine(readings = listOf("Anna Berg"))) { context, operation ->
+                operationId = operation
+                context.llm.create(entityProfile())
+            }
+            assertEquals(OcrOperationStage.COMPLETE, result.operation.stage)
+            harness.inContext { context ->
+                val choice = infoscry.server.EntityChoice("entity-profile", approvedUnits = 3)
+                runBlocking { context.recordRescanFollowup(operationId, CollectionId("default"), picture.documentId, choice) }
+                val extraction = context.jobs.list(50).filter { it.type == JobType.ENTITY_EXTRACTION }
+                assertEquals(1, extraction.size, "the rescan finished before its choice was saved")
+                assertEquals(listOf(picture.documentId.value), infoscry.entity.EntityExtractionJobPayload.decode(extraction.single().payload).documentIds)
+                runBlocking { context.recordRescanFollowup(operationId, CollectionId("default"), picture.documentId, choice) }
                 assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
             }
         }

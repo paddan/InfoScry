@@ -181,7 +181,7 @@ class ImportJobHandler internal constructor(
             completed++
             stage.reportProgress(completed, sources.size)
         }
-        val read = items.listForJob(job.id).mapNotNull { it.documentId }.distinct().filter { documents.get(it) != null }
+        val read = importedDocuments(items, documents, job.id)
         afterImport(job.id, collectionId, read)
     }
 
@@ -1022,3 +1022,7 @@ internal fun enumerateImportSources(
 private fun nameOf(path: Path): String = path.fileName?.toString().orEmpty()
 
 private val LOGGER = LoggerFactory.getLogger("infoscry.import")
+
+/** The documents an import job read that still exist: what its approved entity extraction covers. */
+internal fun importedDocuments(items: ImportItemStore, documents: DocumentStore, jobId: infoscry.domain.JobId): List<infoscry.domain.DocumentId> =
+    items.listForJob(jobId).mapNotNull { it.documentId }.distinct().filter { documents.get(it) != null }

@@ -470,7 +470,7 @@ extensions are phase 2).
   left out. Failure codes: `TRUNCATED`, `REFUSED`, `TIMEOUT`, `PROFILE_UNAVAILABLE`, `ENTITY_EXTRACTION_INVALID`;
   a run where every unit was `PROFILE_UNAVAILABLE` fails. Long units are read in windows split at blank lines.
   Starting again joins a queued or running job covering the same scope; a request id answers with its job. An
-  import or rescan with an approved extraction starts it once at the end with request id `entities:<owner id>`;
+  import or rescan with an approved extraction starts it once at the end with request id `entities:<owner id>` (or when the choice is saved, if the work already finished);
   a follow-up that cannot start is logged by code and never fails that work.
 - **API.** `GET/POST /api/collections/{id}/entities/extraction` (census; start with `approvedUnits ≥ 1`),
   `GET …/extraction/run`, `POST …/extraction/cancel`, `GET/PUT …/entities/settings` (default profile, collection

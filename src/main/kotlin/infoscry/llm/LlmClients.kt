@@ -8,11 +8,15 @@ package infoscry.llm
  */
 object LlmClients {
 
-    fun completion(profile: LlmProfile, environment: (String) -> String? = System::getenv): LlmCompletionClient =
-        when (profile.provider) {
-            LlmProvider.OPENAI_COMPATIBLE -> OpenAiCompatibleClient(profile, environment, httpClient(profile))
-            LlmProvider.ANTHROPIC -> AnthropicClient(profile, environment, httpClient(profile))
+    /** A client that owns its HTTP engine: close it when the work it was built for is done. */
+    fun completion(profile: LlmProfile, environment: (String) -> String? = System::getenv): ClosableCompletionClient {
+        val http = httpClient(profile)
+        val inner = when (profile.provider) {
+            LlmProvider.OPENAI_COMPATIBLE -> OpenAiCompatibleClient(profile, environment, http)
+            LlmProvider.ANTHROPIC -> AnthropicClient(profile, environment, http)
         }
+        return ClosableCompletionClient(inner, http)
+    }
 
     /** The engine request timeout a completion client for [profile] is built with; 0 means none. */
     internal fun completionEngineRequestTimeoutMillis(@Suppress("UNUSED_PARAMETER") profile: LlmProfile): Long = NO_ENGINE_TIMEOUT
@@ -22,4 +26,14 @@ object LlmClients {
     }
 
     private const val NO_ENGINE_TIMEOUT = 0L
+}
+
+/** A completion client together with the HTTP engine it alone uses; closing it releases the engine's threads. */
+class ClosableCompletionClient internal constructor(
+    internal val inner: LlmCompletionClient,
+    private val http: io.ktor.client.HttpClient,
+) : LlmCompletionClient, AutoCloseable {
+    override suspend fun complete(request: LlmRequest): LlmCompletion = inner.complete(request)
+
+    override fun close() = http.close()
 }

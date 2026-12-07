@@ -54,39 +54,40 @@ class EntityExtractionJobHandler(
         val toRead = plan.toRead.take(payload.maxUnits)
         val leftForLater = plan.toRead.size - toRead.size
         stage.reportProgress(completed = 0, total = toRead.size)
-        val extractor = extractorFor(profile)
         val done = AtomicInteger()
         val failed = AtomicInteger()
         val skipped = AtomicInteger(plan.skipped.values.sum())
         val progress = Mutex()
         val firstCodes = mutableListOf<String>()
         val permits = Semaphore(concurrency)
-        coroutineScope {
-            toRead.forEach { planned ->
-                launch {
-                    permits.withPermit {
-                        val outcome = extractor.extract(
-                            ExtractionInput(planned.document.title, planned.unit.locator.describe(), language(collectionId), planned.unit.extractedText),
-                        )
-                        stage.run("entity-unit") {
-                            if (!source.exists(planned.document.id)) {
-                                skipped.incrementAndGet()
-                                return@run
-                            }
-                            when (outcome) {
-                                is ExtractionOutcome.Done -> {
-                                    store.commitUnit(planned.key, profile.id, profile.model, outcome.answerJson, outcome.answer)
-                                    done.incrementAndGet()
+        extractorFor(profile).use { extractor ->
+            coroutineScope {
+                toRead.forEach { planned ->
+                    launch {
+                        permits.withPermit {
+                            val outcome = extractor.extract(
+                                ExtractionInput(planned.document.title, planned.unit.locator.describe(), language(collectionId), planned.unit.extractedText),
+                            )
+                            stage.run("entity-unit") {
+                                if (!source.exists(planned.document.id)) {
+                                    skipped.incrementAndGet()
+                                    return@run
                                 }
-                                is ExtractionOutcome.Failed -> {
-                                    store.recordFailure(planned.key, profile.id, profile.model, outcome.code)
-                                    failed.incrementAndGet()
-                                    synchronized(firstCodes) { firstCodes += outcome.code }
+                                when (outcome) {
+                                    is ExtractionOutcome.Done -> {
+                                        store.commitUnit(planned.key, profile.id, profile.model, outcome.answerJson, outcome.answer)
+                                        done.incrementAndGet()
+                                    }
+                                    is ExtractionOutcome.Failed -> {
+                                        store.recordFailure(planned.key, profile.id, profile.model, outcome.code)
+                                        failed.incrementAndGet()
+                                        synchronized(firstCodes) { firstCodes += outcome.code }
+                                    }
                                 }
                             }
-                        }
-                        progress.withLock {
-                            stage.reportProgress(completed = done.get() + failed.get() + (skipped.get() - plan.skipped.values.sum()), total = toRead.size)
+                            progress.withLock {
+                                stage.reportProgress(completed = done.get() + failed.get() + (skipped.get() - plan.skipped.values.sum()), total = toRead.size)
+                            }
                         }
                     }
                 }

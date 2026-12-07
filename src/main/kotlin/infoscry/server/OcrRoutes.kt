@@ -226,7 +226,7 @@ fun Routing.configureOcrRescanRoutes(context: AppContext) {
                     requestId = request.requestId,
                 )
                 request.entityExtraction?.let { choice ->
-                    context.entityStore.recordFollowup(operation.operationId, collectionId, choice.profileId, choice.approvedUnits)
+                    context.recordRescanFollowup(operation.operationId, collectionId, call.documentId(), choice)
                 }
                 call.respondJson(HttpStatusCode.Accepted, operation)
             }

@@ -35,9 +35,14 @@ class EntityExtractor(
     private val maxInputBytes: Int,
     private val maxOutputTokens: Int = DEFAULT_MAX_OUTPUT_TOKENS,
     private val timeout: Duration = 180.seconds,
-) {
+) : AutoCloseable {
     init {
         require(maxInputBytes > 0) { "maxInputBytes must be positive" }
+    }
+
+    /** Releases the client's connections when it holds any; a run closes its extractor when it ends. */
+    override fun close() {
+        (client as? AutoCloseable)?.close()
     }
 
     suspend fun extract(input: ExtractionInput): ExtractionOutcome {

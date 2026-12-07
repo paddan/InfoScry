@@ -1,5 +1,6 @@
 package infoscry.jobs
 
+import infoscry.server.recordImportFollowup
 import infoscry.AppContext
 import infoscry.domain.CollectionId
 import infoscry.domain.Document
@@ -558,6 +559,29 @@ class ImportJobHandlerTest {
 
                 // A resumed import finishing again starts nothing twice.
                 runBlocking { context.entityExtractionService.startFollowup(importJob!!.value, CollectionId("default"), listOf(documentId)) }
+                assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+            }
+        }
+    }
+
+    @Test
+    fun `a follow-up recorded after its import already finished still starts the extraction once`() {
+        withHarness { harness ->
+            val source = harness.writeText("people.txt", "Anna Berg met Per Ek.\n")
+            var importJob: JobId? = null
+            val run = harness.importDurably(listOf(source), RecordingUnits(units = 1)) { context, job ->
+                importJob = job.id
+                context.llm.create(entityProfile())
+            }
+            val documentId = run.items.single().documentId!!
+            AppContext.open(harness.dataDir).use { context ->
+                assertEquals(0, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
+                val choice = infoscry.server.EntityChoice("entity-profile", approvedUnits = 5)
+                runBlocking { context.recordImportFollowup(importJob!!, CollectionId("default"), choice) }
+                val extraction = context.jobs.list(50).filter { it.type == JobType.ENTITY_EXTRACTION }
+                assertEquals(1, extraction.size, "the import finished before its choice was saved")
+                assertEquals(listOf(documentId.value), infoscry.entity.EntityExtractionJobPayload.decode(extraction.single().payload).documentIds)
+                runBlocking { context.recordImportFollowup(importJob!!, CollectionId("default"), choice) }
                 assertEquals(1, context.jobs.list(50).count { it.type == JobType.ENTITY_EXTRACTION })
             }
         }

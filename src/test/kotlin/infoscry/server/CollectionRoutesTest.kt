@@ -445,6 +445,47 @@ class CollectionRoutesTest {
     }
 
     @Test
+    fun `an import saves its entity extraction choice for the job and refuses one that could never start`() = runBlocking {
+        harness.createCollection("Entities", Credential.BEARER)
+        val id = harness.collectionIdOf("Entities")
+        harness.context.llm.create(entityProfile())
+        val source = dataDir.resolve("people.txt")
+        Files.writeString(source, "Anna Berg met Per Ek.")
+        val upload = harness.upload(id, source)
+        val preview = harness.request(
+            HttpMethod.Post,
+            "/api/imports/preview",
+            body = """{"collection":"$id","uploads":["$upload"],"method":"tesseract"}""",
+            credential = Credential.BEARER,
+        )
+        val previewHash = ApiJson.decodeFromString<infoscry.jobs.ImportPreview>(preview.bodyAsText()).previewHash
+        suspend fun start(choice: String, requestId: String) = harness.request(
+            HttpMethod.Post,
+            "/api/imports",
+            body = """{"collection":"$id","uploads":["$upload"],"method":"tesseract","previewHash":"$previewHash","requestId":"$requestId","entityExtraction":$choice}""",
+            credential = Credential.BEARER,
+        )
+
+        val none = start("""{"profileId":"entity-profile","approvedUnits":0}""", "entities-none")
+        val unknown = start("""{"profileId":"missing","approvedUnits":2}""", "entities-unknown")
+        assertEquals(HttpStatusCode.BadRequest, none.status, none.bodyAsText())
+        assertEquals(HttpStatusCode.BadRequest, unknown.status, unknown.bodyAsText())
+        assertEquals(0, harness.context.jobs.list(100).size, "a refused choice starts no import")
+
+        val accepted = start("""{"profileId":"entity-profile","approvedUnits":2}""", "entities-ok")
+        assertEquals(HttpStatusCode.Accepted, accepted.status, accepted.bodyAsText())
+        val followup = harness.context.entityStore.followup(harness.context.jobs.list(100).single().id.value)
+        assertEquals("entity-profile", followup?.profileId)
+        assertEquals(2, followup?.approvedUnits)
+    }
+
+    private fun entityProfile() = infoscry.llm.LlmProfile(
+        id = "entity-profile", name = "entities", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "fake", contextWindow = 32_000,
+        maxOutputTokens = 4_000, inputPricePerMillion = 1.0, outputPricePerMillion = 2.0, cacheReadPricePerMillion = 0.0,
+        enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
+    )
+
+    @Test
     fun `a settings save queues no work and leaves a completed document untouched`() = runBlocking {
         harness.createCollection("OCR settings", Credential.BEARER)
         val id = CollectionId(harness.collectionIdOf("OCR settings"))

@@ -69,6 +69,33 @@ class OcrRoutesTest {
         Regex(""""operationId":"([^"]+)"""").find(response.bodyAsText())!!.groupValues[1]
 
     @Test
+    fun `a rescan saves its entity extraction choice for the operation and refuses one that could never start`() = runBlocking {
+        harness.context.llm.create(
+            infoscry.llm.LlmProfile(
+                id = "entity-profile", name = "entities", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "fake",
+                contextWindow = 32_000, maxOutputTokens = 4_000, inputPricePerMillion = 1.0, outputPricePerMillion = 2.0,
+                cacheReadPricePerMillion = 0.0, enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
+            ),
+        )
+        val shown = previewId()
+        suspend fun admitWith(choice: String, requestId: String) = harness.request(
+            HttpMethod.Post,
+            "$prefix/rescan",
+            """{"previewId":"$shown","requestId":"$requestId","entityExtraction":$choice}""",
+            Credential.CSRF,
+        )
+
+        val refused = admitWith("""{"profileId":"entity-profile","approvedUnits":0}""", "entities-none")
+        assertEquals(HttpStatusCode.BadRequest, refused.status, refused.bodyAsText())
+
+        val admitted = admitWith("""{"profileId":"entity-profile","approvedUnits":1}""", "entities-ok")
+        assertEquals(HttpStatusCode.Accepted, admitted.status, admitted.bodyAsText())
+        val followup = harness.context.entityStore.followup(operationId(admitted))
+        assertEquals("entity-profile", followup?.profileId)
+        assertEquals(1, followup?.approvedUnits)
+    }
+
+    @Test
     fun `preview records the selected method and page count without an approval step`() = runBlocking {
         val response = preview()
         val body = response.bodyAsText()

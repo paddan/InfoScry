@@ -59,6 +59,31 @@ internal fun AppContext.requireEntityChoice(choice: EntityChoice?) {
     llm.findById(choice.profileId)?.takeIf { it.enabled } ?: throw BadRequestException("unknown or disabled LLM profile")
 }
 
+/**
+ * Saves the extraction an import was started with. The import may already have finished before this write (its
+ * own end found no choice and started nothing), so a finished import is followed up here; the follow-up's request
+ * id makes the two paths start one job between them.
+ */
+internal suspend fun AppContext.recordImportFollowup(jobId: infoscry.domain.JobId, collectionId: infoscry.domain.CollectionId, choice: EntityChoice) {
+    entityStore.recordFollowup(jobId.value, collectionId, choice.profileId, choice.approvedUnits)
+    if (jobs.get(jobId)?.state == infoscry.domain.JobState.COMPLETE) {
+        entityExtractionService.startFollowup(jobId.value, collectionId, infoscry.jobs.importedDocuments(importItems, documents, jobId))
+    }
+}
+
+/** As [recordImportFollowup], for a rescan operation that may already be complete. */
+internal suspend fun AppContext.recordRescanFollowup(
+    operationId: String,
+    collectionId: infoscry.domain.CollectionId,
+    documentId: DocumentId,
+    choice: EntityChoice,
+) {
+    entityStore.recordFollowup(operationId, collectionId, choice.profileId, choice.approvedUnits)
+    if (ocrOperations.operation(operationId)?.stage == infoscry.ocr.OcrOperationStage.COMPLETE) {
+        entityExtractionService.startFollowup(operationId, collectionId, listOf(documentId))
+    }
+}
+
 internal fun EntityRun.toWire() = EntityRunWire(jobId, total, done, active, cancelRequested, summary, errorCode)
 
 /** Extracting people, places and events from a collection; mounted under `/api/collections/{id}`. */

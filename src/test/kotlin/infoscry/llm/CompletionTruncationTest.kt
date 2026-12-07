@@ -27,8 +27,8 @@ class CompletionTruncationTest {
 
     @Test
     fun `a completion client is built for each provider`() {
-        assertTrue(LlmClients.completion(profile(LlmProvider.OPENAI_COMPATIBLE, "http://127.0.0.1:1")) is OpenAiCompatibleClient)
-        assertTrue(LlmClients.completion(profile(LlmProvider.ANTHROPIC, "http://127.0.0.1:1")) is AnthropicClient)
+        assertTrue(LlmClients.completion(profile(LlmProvider.OPENAI_COMPATIBLE, "http://127.0.0.1:1")).inner is OpenAiCompatibleClient)
+        assertTrue(LlmClients.completion(profile(LlmProvider.ANTHROPIC, "http://127.0.0.1:1")).inner is AnthropicClient)
     }
 
     private suspend fun openAi(finishReason: String): LlmCompletion {

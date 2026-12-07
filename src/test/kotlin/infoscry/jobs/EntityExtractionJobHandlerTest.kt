@@ -62,8 +62,12 @@ class EntityExtractionJobHandlerTest {
     }
 
     /** Answers with Anna Berg for every unit; fails as told. */
-    private class FakeClient(var failOnCall: Int = -1, var answer: () -> LlmCompletion = { ANNA }) : LlmCompletionClient {
+    private class FakeClient(var failOnCall: Int = -1, var answer: () -> LlmCompletion = { ANNA }) : LlmCompletionClient, AutoCloseable {
         val calls = AtomicInteger()
+        val closes = AtomicInteger()
+        override fun close() {
+            closes.incrementAndGet()
+        }
         override suspend fun complete(request: LlmRequest): LlmCompletion {
             val call = calls.incrementAndGet()
             if (call == failOnCall) throw Killed()
@@ -147,6 +151,19 @@ class EntityExtractionJobHandlerTest {
         maxOutputTokens = 4_000, inputPricePerMillion = 1.0, outputPricePerMillion = 2.0, cacheReadPricePerMillion = 0.0,
         enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
     )
+
+    @Test
+    fun `a run closes its model client, also when a unit throws`() = AppContext.open(dataDir).use { context ->
+        val h = Harness(context)
+        h.document("d1", "Anna Berg var där.")
+        assertEquals(JobState.COMPLETE, h.run().state)
+        assertEquals(1, h.client.closes.get())
+
+        h.document("d2", "Per Ek var där.")
+        h.client.failOnCall = 2
+        h.run()
+        assertEquals(2, h.client.closes.get(), "a run that died still let go of its connections")
+    }
 
     @Test
     fun `a second run makes zero model calls`() = AppContext.open(dataDir).use { context ->
