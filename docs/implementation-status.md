@@ -3,8 +3,8 @@
 [Project overview](../README.md) · [Development and verification commands](development.md)
 
 This is the overview of implemented behavior and verification boundaries.
-Completed plans and tickets are retained in Git history; open work remains in
-`docs/tickets/`. Current contracts live in the reference guides and active specs.
+Completed plans are retained in Git history; open work is tracked as GitHub
+issues. Current contracts live in the reference guides and active specs.
 Recorded test runs
 below describe earlier work; reorganizing the documentation did not rerun the
 application suites.

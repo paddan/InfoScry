@@ -30,8 +30,7 @@ export JAVA_HOME="$(asdf where java)"
 | `web/e2e/` | Browser acceptance scripts |
 | `models/embedding-model.json` | Pinned embedding artifacts and runtime settings |
 | `docs/specs/` | Design contracts |
-| `docs/plans/` | Plans that break a change into tickets |
-| `docs/tickets/` | Open implementation slices; completed ones are removed (see git history) |
+| `docs/plans/` | Implementation plans for a change |
 
 ## Build and run
 
