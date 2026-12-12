@@ -5,10 +5,12 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Date
+import java.util.Locale
 import java.util.Optional
 import org.apache.poi.hslf.usermodel.HSLFSlideShow
 import org.apache.poi.hssf.usermodel.HSSFWorkbook
 import org.apache.poi.sl.usermodel.Placeholder
+import org.apache.poi.util.LocaleUtil
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xssf.usermodel.XSSFFormulaEvaluator
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
@@ -32,6 +34,9 @@ import org.apache.poi.hssf.usermodel.HSSFFormulaEvaluator
  * actually contains rather than pretending the pair is identical.
  */
 object OfficeFixtureGenerator {
+
+    /** The locale POI stamps on new text, so the bytes do not depend on the machine's locale. */
+    private val FIXED_LOCALE: Locale = Locale.US
 
     /** A fixed instant, so repeated generation produces identical bytes. */
     private val FIXED_INSTANT: Date = Date(1_577_836_800_000L)
@@ -74,7 +79,7 @@ object OfficeFixtureGenerator {
      * Files that already exist are overwritten, except `sample.doc` when no converter is available, which
      * is left in place with a printed note.
      */
-    fun writeAll(target: Path, withConvertedLegacyWord: Boolean = true): List<Path> {
+    fun writeAll(target: Path, withConvertedLegacyWord: Boolean = true): List<Path> = withFixedLocale {
         Files.createDirectories(target)
         val written = mutableListOf<Path>()
         written.add(writeWordOoxml(target.resolve(WORD_OOXML_NAME)))
@@ -85,7 +90,25 @@ object OfficeFixtureGenerator {
         if (withConvertedLegacyWord) {
             writeWordLegacy(target.resolve(WORD_LEGACY_NAME), target.resolve(WORD_OOXML_NAME))?.let(written::add)
         }
-        return written
+        written
+    }
+
+    /**
+     * Runs [block] with POI's user locale fixed to [FIXED_LOCALE].
+     *
+     * POI stamps every text run it creates with `LocaleUtil.getUserLocale()`, which defaults to the JVM's
+     * locale: `sample.pptx` carries `lang="sv-SE"` on a Swedish machine and `lang="en-US"` on an English
+     * one. The fixtures are written in en-US, whatever machine regenerates them. The locale is per thread
+     * in POI and the previous one is restored afterwards.
+     */
+    private fun <T> withFixedLocale(block: () -> T): T {
+        val previous = LocaleUtil.getUserLocale()
+        LocaleUtil.setUserLocale(FIXED_LOCALE)
+        try {
+            return block()
+        } finally {
+            LocaleUtil.setUserLocale(previous)
+        }
     }
 
     /** `sample.docx`: headings, a paragraph, and a table whose cells carry the values. */
@@ -148,7 +171,7 @@ object OfficeFixtureGenerator {
     }
 
     /** `sample.pptx`: two slides, one with speaker notes. */
-    fun writeSlidesOoxml(target: Path): Path {
+    fun writeSlidesOoxml(target: Path): Path = withFixedLocale {
         XMLSlideShow().use { show ->
             stamps(show)
             val first = show.createSlide()
@@ -162,7 +185,7 @@ object OfficeFixtureGenerator {
             Files.newOutputStream(target).use { show.write(it) }
         }
         normalizeZipTimestamps(target)
-        return target
+        target
     }
 
     /** `sample.xls`: the same workbook in the legacy binary format. */
