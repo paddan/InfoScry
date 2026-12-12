@@ -137,20 +137,37 @@ class E5EmbedderTest {
     }
 
     @Test
-    fun `documents are embedded in batches padded to each batch's longest passage`() {
+    fun `documents are embedded in batches padded to a multiple of 64 above each batch's longest passage`() {
         val runner = RecordingRunner()
         val embedder = embedder(runner = runner)
 
         val vectors = embedder.embedDocuments(listOf("hej", "hej världen och en två"))
 
         assertEquals(2, vectors.size)
-        // Two passages of different lengths go in one batch, padded to the longer one.
+        // Two passages of different lengths go in one batch, padded past the longer one to a CoreML-safe length.
         assertEquals(listOf(2), runner.batchSizes)
-        assertEquals(
-            embedder.encodePassage("hej världen och en två").totalTokens,
-            runner.lengths.single(),
-            "the batch is padded to its longest row's encoded length",
-        )
+        assertEquals(64, runner.lengths.single(), "the batch is padded to the next multiple of 64")
+    }
+
+    @Test
+    fun `padding rounds up to a multiple but never past the model's limit`() {
+        val rows = listOf(EncodedRow(ids = LongArray(493) { 1 }, mask = LongArray(493) { 1 }))
+
+        assertEquals(512, E5Embedder.padRows(rows, multiple = 64, limit = 512).first.single().size)
+        assertEquals(493, E5Embedder.padRows(rows, multiple = 64, limit = 500).first.single().size, "a limit below the next multiple keeps the row's own length")
+        assertEquals(493, E5Embedder.padRows(rows).first.single().size, "without a multiple the batch's longest is the length")
+        val padded = E5Embedder.padRows(listOf(EncodedRow(longArrayOf(1, 7), longArrayOf(1, 1))), multiple = 4, limit = 512)
+        assertEquals(listOf(1L, 1L, 0L, 0L), padded.second.single().toList(), "the rounding is masked out")
+    }
+
+    @Test
+    fun `batches are planned with their padded lengths so the budget holds`() {
+        val runner = RecordingRunner()
+        val embedder = embedder(runner = runner, batchTokenBudget = 128)
+
+        embedder.embedDocuments(listOf("hej", "hej", "hej"))
+
+        assertEquals(listOf(2, 1), runner.batchSizes, "three rows padded to 64 do not fit one 128-token batch")
     }
 
     @Test

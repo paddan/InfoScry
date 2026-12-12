@@ -135,7 +135,8 @@ class E5Embedder internal constructor(
     override fun close() = runner.close()
 
     private fun embedRows(rows: List<EncodedRow>): List<FloatArray> {
-        val batches = planBatches(rows.map { it.ids.size }, batchTokenBudget)
+        // Planned with the length each batch is padded to, so the token budget is what the device really gets.
+        val batches = planBatches(rows.map { paddedLength(it.ids.size, PAD_MULTIPLE, manifest.maxSequenceTokens) }, batchTokenBudget)
         return batches.flatMap { range -> runBatch(rows.subList(range.first, range.last + 1)) }
     }
 
@@ -149,7 +150,7 @@ class E5Embedder internal constructor(
      */
     private fun runBatch(rows: List<EncodedRow>): List<FloatArray> {
         if (rows.isEmpty()) return emptyList()
-        val (ids, masks) = padRows(rows)
+        val (ids, masks) = padRows(rows, PAD_MULTIPLE, manifest.maxSequenceTokens)
         try {
             val vectors = runner.embed(ids, masks)
             check(vectors.size == rows.size) {
@@ -372,9 +373,32 @@ class E5Embedder internal constructor(
             return batches
         }
 
-        /** Pads every row in a batch to the batch's longest, with pad tokens masked out. */
-        internal fun padRows(rows: List<EncodedRow>): Pair<Array<LongArray>, Array<LongArray>> {
-            val length = rows.maxOf { it.ids.size }
+        /**
+         * Rows are padded to a multiple of this many tokens.
+         *
+         * CoreML on this platform crashes the process (SIGSEGV in BNNS's batched matrix multiply) for some batch
+         * shapes, such as 16 rows of 493 tokens, while 16 rows of 512 run. Rounding every batch up to a multiple
+         * of 64 keeps to shapes that run, and leaves CoreML eight sequence lengths to compile instead of 512. The
+         * padding is masked out, so no vector changes.
+         */
+        internal const val PAD_MULTIPLE: Int = 64
+
+        /** [length] rounded up to a multiple of [multiple], unless that passes [limit]; then [length] itself. */
+        internal fun paddedLength(length: Int, multiple: Int, limit: Int): Int {
+            val rounded = (length + multiple - 1) / multiple * multiple
+            return if (rounded <= limit) rounded else length
+        }
+
+        /**
+         * Pads every row in a batch to the batch's longest, rounded up to [multiple] within [limit], with pad
+         * tokens masked out.
+         */
+        internal fun padRows(
+            rows: List<EncodedRow>,
+            multiple: Int = 1,
+            limit: Int = Int.MAX_VALUE,
+        ): Pair<Array<LongArray>, Array<LongArray>> {
+            val length = paddedLength(rows.maxOf { it.ids.size }, multiple, limit)
             val ids = Array(rows.size) { index -> pad(rows[index].ids, length) }
             val masks = Array(rows.size) { index -> pad(rows[index].mask, length) }
             return ids to masks
