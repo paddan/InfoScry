@@ -28,8 +28,9 @@ implementing; report spec/plan contradictions instead of choosing silently.
 - Shared settings edits carry their base version (409 `EDIT_CONFLICT`);
   starting work already started returns the existing job. No reader locks.
   A stopped import/rescan never blocks or delays a new start.
-- Never modify original source files. Imports read only client uploads;
-  managed copies are immutable, deduplicated by collection and SHA-256.
+- Never modify original source files. Imports read only client uploads and
+  folders named in `INFOSCRY_SERVER_FOLDERS`; managed copies (APFS clones
+  where possible) are immutable, deduplicated by collection and SHA-256.
 - Content-unit IDs are stable; extraction commits per unit and resumes
   without redoing OCR. A reading and its search rows commit in one
   transaction; no second search store.

@@ -5,7 +5,9 @@
     cancelJob,
     getImportItems,
     getJob,
+    listServerFolders,
     uploadFile,
+    type ServerFolders,
     type ImportStarted,
     type ImportItemApiView,
     type JobApiView,
@@ -42,8 +44,65 @@
   let folderInput: HTMLInputElement | null = null;
   /** Upload ids of files already sent from this panel, so a cancelled dialog does not send them again. */
   const uploaded = new Map<File, string | null>();
-  /** Upload ids the start dialog is opened with. */
-  let uploadIds: string[] = [];
+  /** What the start dialog is opened with: the uploads, or the server folder. */
+  let dialogRequest: { kind: 'import'; uploads: string[]; include: string[]; exclude: string[]; serverFolder?: { root: string; path: string }; recursive?: boolean } =
+    { kind: 'import', uploads: [], include: [], exclude: [] };
+
+  /**
+   * Where the files come from: this computer, uploaded at Import, or a folder the server's administrator made
+   * available, read where it is. The choice is only offered when the server has such folders.
+   */
+  let source: 'computer' | 'server' = 'computer';
+  let serverRoots: ServerFolders['roots'] = [];
+  /** The server folder being looked at; it is the one imported. */
+  let serverFolder: ServerFolders | null = null;
+  let serverLoading = false;
+  let serverError: string | null = null;
+  let serverCollection: string | null = null;
+
+  $: if (collectionId !== '' && collectionId !== serverCollection) {
+    serverCollection = collectionId;
+    void loadServerRoots(collectionId);
+  }
+
+  async function loadServerRoots(id: string): Promise<void> {
+    try {
+      const top = await listServerFolders(id, undefined, undefined);
+      if (id !== collectionId) return;
+      serverRoots = top.roots;
+      serverFolder = top.roots.length > 0 && top.root != null ? top : null;
+    } catch {
+      // Browsing needs editor rights; without them, or without server folders, only this computer is offered.
+      if (id !== collectionId) return;
+      serverRoots = [];
+      serverFolder = null;
+    }
+    if (serverRoots.length === 0) source = 'computer';
+  }
+
+  async function openServerFolder(root: string, path: string): Promise<void> {
+    serverLoading = true;
+    serverError = null;
+    try {
+      serverFolder = await listServerFolders(collectionId, root, path);
+    } catch (failure) {
+      serverError = describe(failure);
+    } finally {
+      serverLoading = false;
+    }
+  }
+
+  function parentPath(path: string): string {
+    const slash = path.lastIndexOf('/');
+    return slash < 0 ? '' : path.slice(0, slash);
+  }
+
+  $: serverRootName = serverRoots.find((root) => root.id === serverFolder?.root)?.name ?? '';
+  $: serverCrumbs = serverFolder === null ? [] : [serverRootName, ...(serverFolder.path === '' ? [] : serverFolder.path.split('/'))];
+  $: serverFilesText = serverFolder === null ? '' : serverFolder.files === 0
+    ? 'No files directly in this folder.'
+    : `${serverFolder.files} file${serverFolder.files === 1 ? '' : 's'} directly in this folder.`;
+  $: canImport = collectionId !== '' && !extensionListEmpty && (source === 'server' ? serverFolder?.root != null : importable.length > 0);
 
   function addChosen(items: Chosen[]): void {
     const known = new Set(chosen.map((item) => item.key));
@@ -172,8 +231,21 @@
 
   /** Uploads what will be imported, then opens the start dialog; files already in the collection are not sent twice. */
   async function startImport(): Promise<void> {
-    if (collectionId === '' || importable.length === 0 || extensionListEmpty || importing || uploading !== null) return;
+    if (!canImport || importing || uploading !== null) return;
     error = null;
+    if (source === 'server' && serverFolder?.root != null) {
+      // Nothing is uploaded: the server reads the folder, so the file types go with the request.
+      dialogRequest = {
+        kind: 'import',
+        uploads: [],
+        serverFolder: { root: serverFolder.root, path: serverFolder.path },
+        recursive,
+        include: fileTypes === 'include' ? [...listedExtensions] : [],
+        exclude: fileTypes === 'exclude' ? [...listedExtensions] : [],
+      };
+      dialogOpen = true;
+      return;
+    }
     uploadNotice = null;
     const files = importable;
     const ids: string[] = [];
@@ -203,7 +275,7 @@
     if (same > 0) notices.push(`${same} file${same === 1 ? ' is' : 's are'} identical to another chosen file and ${same === 1 ? 'is' : 'are'} imported once.`);
     if (notices.length > 0) uploadNotice = notices.join(' ');
     if (ids.length === 0) return;
-    uploadIds = ids;
+    dialogRequest = { kind: 'import', uploads: ids, include: [], exclude: [] };
     dialogOpen = true;
   }
 
@@ -391,6 +463,45 @@
     <p role={job.state === 'FAILED' ? 'alert' : 'status'}>{status}</p>
   {/if}
 
+  {#if serverRoots.length > 0}
+    <fieldset class="source">
+      <legend>Source</legend>
+      <label class="check-label"><input type="radio" name="import-source" value="computer" bind:group={source} /> Files on this computer</label>
+      <label class="check-label"><input type="radio" name="import-source" value="server" bind:group={source} /> A folder on the server</label>
+    </fieldset>
+  {/if}
+
+  {#if source === 'server'}
+    <div class="server-folder">
+      {#if serverRoots.length > 1}
+        <div class="extension-row">
+          <label for="server-root">Server folder</label>
+          <select id="server-root" value={serverFolder?.root ?? ''} onchange={(event) => openServerFolder(event.currentTarget.value, '')}>
+            {#each serverRoots as root (root.id)}<option value={root.id}>{root.name}</option>{/each}
+          </select>
+        </div>
+      {/if}
+      {#if serverError !== null}<p role="alert">{serverError}</p>{/if}
+      {#if serverFolder !== null}
+        <p class="location"><span class="eyebrow">FOLDER</span> <span>{serverCrumbs.join(' / ')}</span></p>
+        {#if serverFolder.path !== '' && serverFolder.root != null}
+          {@const root = serverFolder.root}
+          {@const parent = parentPath(serverFolder.path)}
+          <div><button type="button" disabled={serverLoading} onclick={() => openServerFolder(root, parent)}>Up to {serverCrumbs[serverCrumbs.length - 2]}</button></div>
+        {/if}
+        {#if serverFolder.folders.length > 0}
+          <ul class="folders" aria-label="Subfolders">
+            {#each serverFolder.folders as folder (folder.path)}
+              <li><button type="button" disabled={serverLoading} aria-label="Open {folder.name}" onclick={() => serverFolder?.root != null && openServerFolder(serverFolder.root, folder.path)}>{folder.name}/</button></li>
+            {/each}
+          </ul>
+        {/if}
+        <p class="hint">{serverFilesText}</p>
+      {/if}
+      <label class="check-label"><input type="checkbox" bind:checked={recursive} /> Include subfolders</label>
+      <p class="hint">Nothing is uploaded: the files are read where they are, and the originals are never changed. InfoScry keeps its own copy, which takes no extra space when the folder is on the same disk as the library.</p>
+    </div>
+  {:else}
   <div class="picker-row">
     <input class="visually-hidden" type="file" multiple bind:this={fileInput} onchange={chooseFiles} aria-label="Files to upload" />
     <input class="visually-hidden" type="file" webkitdirectory bind:this={folderInput} onchange={chooseFolder} aria-label="Folder to upload" />
@@ -399,6 +510,7 @@
     <label class="check-label"><input type="checkbox" bind:checked={recursive} /> Include subfolders</label>
   </div>
   <p class="hint">Files are chosen on this computer and uploaded when you press Import.</p>
+  {/if}
 
   {#if uploading !== null}<p role="status">{uploading}</p>{/if}
   {#if uploadNotice !== null}<p role="status">{uploadNotice}</p>{/if}
@@ -417,6 +529,7 @@
     {/if}
   </fieldset>
 
+  {#if source === 'computer'}
   <div class="paths">
     <span class="eyebrow">SELECTED</span>
     {#if chosen.length === 0}
@@ -432,14 +545,15 @@
       </ul>
     {/if}
   </div>
+  {/if}
 
   <div class="import-row">
-    <button type="button" class="primary" onclick={startImport} disabled={importing || uploading !== null || collectionId === '' || importable.length === 0 || extensionListEmpty}>
+    <button type="button" class="primary" onclick={startImport} disabled={importing || uploading !== null || !canImport}>
       {importing ? 'Importing…' : uploading !== null ? 'Uploading…' : 'Import'}
     </button>
     {#if collectionId === ''}<p class="hint">Select a collection to import into.</p>{/if}
-    {#if !importing && collectionId !== '' && chosen.length === 0}<p class="hint">Choose files or a folder on this computer.</p>{/if}
-    {#if chosen.length > 0 && importable.length === 0 && !extensionListEmpty}<p class="hint">No chosen file matches the file types.</p>{/if}
+    {#if source === 'computer' && !importing && collectionId !== '' && chosen.length === 0}<p class="hint">Choose files or a folder on this computer.</p>{/if}
+    {#if source === 'computer' && chosen.length > 0 && importable.length === 0 && !extensionListEmpty}<p class="hint">No chosen file matches the file types.</p>{/if}
     {#if extensionListEmpty}<p class="hint">Enter at least one extension.</p>{/if}
   </div>
 
@@ -475,7 +589,7 @@
     <StartReadingDialog
       {collectionId}
       {defaultImageExtraction}
-      request={{ kind: 'import', uploads: uploadIds, include: [], exclude: [] }}
+      request={dialogRequest}
       onstarted={readingStarted}
       oncancel={() => (dialogOpen = false)}
     />
@@ -490,6 +604,12 @@
   .picker-row + .hint { margin: -0.6rem 0 0; color: #929997; font-size: 0.8rem; }
   .check-label { display: flex; align-items: center; gap: 0.5rem; }
   .check-label input { accent-color: #c4a77d; }
+  .source { display: flex; gap: 1.2rem; flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
+  .source legend { color: #858a8a; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; padding: 0; margin-bottom: 0.35rem; }
+  .server-folder { display: grid; gap: 0.55rem; }
+  .server-folder .hint, .server-folder .location { margin: 0; color: #929997; font-size: 0.8rem; }
+  .server-folder .location span:last-child { color: #e8e9e7; overflow-wrap: anywhere; }
+  .folders { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 0.4rem; }
   .file-types { display: grid; gap: 0.5rem; margin: 0; padding: 0; border: 0; }
   .file-types legend { color: #858a8a; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; padding: 0; margin-bottom: 0.35rem; }
   .file-types .hint { margin: 0; color: #929997; font-size: 0.8rem; }

@@ -573,11 +573,27 @@ streamed and hashed; bytes that are already a document of the collection answer
 with that document and are not kept. Preview and start take upload ids in
 `uploads`. Upload areas older than seven days are removed at start.
 
+Instead of `uploads`, preview and start may name one server folder:
+`"serverFolder": {"root": "0", "path": "Letters/1950"}` with `"recursive"`, and
+`include`/`exclude` as extension lists; naming both or neither is 400.
+`INFOSCRY_SERVER_FOLDERS` lists the roots (`:`-separated absolute paths; one
+that is missing at start is left out). `GET /api/collections/{id}/server-folders?root=&path=`
+lists a folder's visible subfolders and counts its visible files, for editors.
+Every folder is resolved to its real path and must lie inside its root, so `..`
+and links out of it answer 404 `SERVER_FOLDER_NOT_FOUND`; the preview names
+files as `<root name>/<path>`, never by server path. Preview and start check
+every source file again against the collection's upload area or a root
+([ServerFolders](../src/main/kotlin/infoscry/jobs/ServerFolders.kt)).
+
 Managed copies live in the library, `<data>/library` or the absolute directory
 `INFOSCRY_LIBRARY_DIR` names, one directory per collection id. A copy is
 written to `<library>/.import-tmp/` and renamed into place, so it stays atomic
 when the library is on a disk of its own; the server refuses to start when the
-library's parent folder is missing.
+library's parent folder is missing. On macOS the copy is first made with
+`clonefile(2)` ([FileCloner](../src/main/kotlin/infoscry/library/FileCloner.kt)):
+on the source's APFS volume it shares blocks until either file is written. The
+clone, not the source, is hashed and made private; where cloning fails the
+bytes are streamed and hashed as before.
 
 API keys are read only from environment variables. Profiles and browser requests
 carry the variable's name, never its value. Keys, questions, answers, document

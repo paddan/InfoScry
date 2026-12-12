@@ -9,6 +9,7 @@ import io.ktor.http.decodeURLPart
 import io.ktor.server.application.call
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.routing.Routing
+import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.utils.io.readAvailable
 import java.nio.file.Files
@@ -67,7 +68,34 @@ object UploadLimit {
     var bytes: Long = uploadLimit()
 }
 
+/** One server folder as an importer browses it; with no [root] asked, the first root's top folder. */
+@Serializable
+data class ServerFoldersResponse(
+    /** Every folder `INFOSCRY_SERVER_FOLDERS` makes available; empty when none is. */
+    val roots: List<infoscry.jobs.ServerFolderRoot>,
+    val root: String? = null,
+    val path: String = "",
+    val folders: List<infoscry.jobs.ServerFolderEntry> = emptyList(),
+    /** Files directly in this folder, hidden ones left out. */
+    val files: Int = 0,
+)
+
 fun Routing.configureUploadRoutes(context: AppContext) {
+    get("/api/collections/{id}/server-folders") {
+        call.handle {
+            context.collectionService.requireActiveByNameOrId(call.collectionId().value)
+            val roots = context.serverFolders.roots()
+            val root = call.request.queryParameters["root"] ?: roots.firstOrNull()?.id
+            if (root == null) {
+                call.respondJson(HttpStatusCode.OK, ServerFoldersResponse(roots))
+                return@handle
+            }
+            val path = call.request.queryParameters["path"].orEmpty().trim('/')
+            val listing = withContext(Dispatchers.IO) { context.serverFolders.list(root, path) }
+            call.respondJson(HttpStatusCode.OK, ServerFoldersResponse(roots, root, path, listing.folders, listing.files))
+        }
+    }
+
     post("/api/collections/{id}/uploads") {
         call.handle {
             val collection = context.collectionService.requireActiveByNameOrId(call.collectionId().value)

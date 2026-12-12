@@ -2,11 +2,11 @@
   import { isUncheckedImageProfile, methodOptionLabel } from './ocrRescan';
   import { CORE_TYPES, typeLabel } from './ontology';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { ApiError, getEntityOntology, getEntitySettings, listLlmProfiles, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type EntityChoice, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted } from './api';
+  import { ApiError, getEntityOntology, getEntitySettings, listLlmProfiles, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type EntityChoice, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted, type ServerFolderRef } from './api';
 
   export let collectionId: string;
   export let request:
-    | { kind: 'import'; uploads: string[]; include: string[]; exclude: string[] }
+    | { kind: 'import'; uploads: string[]; include: string[]; exclude: string[]; serverFolder?: ServerFolderRef; recursive?: boolean }
     | { kind: 'rescan'; documentId: string; selection?: RescanSelection };
   export let onstarted: (run: ImportStarted | RescanStarted) => void;
   export let oncancel: () => void;
@@ -14,6 +14,11 @@
   export let defaultImageExtraction: ImageExtraction = 'off';
 
   type Preview = ImportPreview | RescanPreview;
+
+  /** A server folder import's folder and subfolder choice; nothing for uploads, so their requests stay as they were. */
+  function folderOf(current: { serverFolder?: ServerFolderRef; recursive?: boolean }): { serverFolder?: ServerFolderRef; recursive?: boolean } {
+    return current.serverFolder ? { serverFolder: { ...current.serverFolder }, recursive: current.recursive ?? false } : {};
+  }
   type PendingStart =
     | { kind: 'import'; body: Parameters<typeof startImport>[0] }
     | { kind: 'rescan'; collectionId: string; documentId: string; body: Parameters<typeof startRescan>[2] };
@@ -141,7 +146,7 @@
     previewing = true;
     try {
       const next = currentRequest.kind === 'import'
-        ? await previewImport({ collection: collectionId, uploads: [...currentRequest.uploads], include: currentRequest.include, exclude: currentRequest.exclude, method: selectedMethod })
+        ? await previewImport({ collection: collectionId, uploads: [...currentRequest.uploads], ...folderOf(currentRequest), include: currentRequest.include, exclude: currentRequest.exclude, method: selectedMethod })
         : currentRequest.selection === undefined
           ? await previewRescan(collectionId, currentRequest.documentId, selectedMethod, undefined, imageExtraction)
           : await previewRescan(collectionId, currentRequest.documentId, selectedMethod, currentRequest.selection, imageExtraction);
@@ -196,7 +201,7 @@
         const currentRequest = request;
         const entities = entityChoice === null ? {} : { entityExtraction: entityChoice };
         pendingStart = currentRequest.kind === 'import'
-          ? { kind: 'import', body: { collection: collectionId, uploads: [...currentRequest.uploads], include: [...currentRequest.include], exclude: [...currentRequest.exclude], method: selectedMethod, previewHash: (preview as ImportPreview).previewHash, requestId, imageExtraction, ...entities } }
+          ? { kind: 'import', body: { collection: collectionId, uploads: [...currentRequest.uploads], ...folderOf(currentRequest), include: [...currentRequest.include], exclude: [...currentRequest.exclude], method: selectedMethod, previewHash: (preview as ImportPreview).previewHash, requestId, imageExtraction, ...entities } }
           : { kind: 'rescan', collectionId, documentId: currentRequest.documentId, body: { previewId: (preview as RescanPreview).previewId, requestId, ...entities } };
       }
       const run = pendingStart.kind === 'import'

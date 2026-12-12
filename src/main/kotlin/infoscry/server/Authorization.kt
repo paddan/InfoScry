@@ -196,9 +196,10 @@ val ACCESS_RULES: Map<Pair<HttpMethod, String>, AccessRule> = buildMap {
     rule(get, "/api/search", AccessRule.InHandler("the collection is a query parameter"))
     rule(post, "/api/search", AccessRule.InHandler("the collection is named in the body"))
     rule(post, "/api/reindex", AccessRule.InHandler("one collection's owner, or an administrator for all"))
-    rule(post, "/api/imports/preview", AccessRule.InHandler("an editor of the collection in the body; paths inside an import root"))
-    rule(post, "/api/imports", AccessRule.InHandler("an editor of the collection in the body; paths inside an import root"))
+    rule(post, "/api/imports/preview", AccessRule.InHandler("an editor of the collection in the body; its uploads or a server folder"))
+    rule(post, "/api/imports", AccessRule.InHandler("an editor of the collection in the body; its uploads or a server folder"))
     rule(post, "/api/collections/{id}/uploads", AccessRule.InCollection(EDITOR))
+    rule(get, "/api/collections/{id}/server-folders", AccessRule.InCollection(EDITOR))
 
     // Jobs and deletions follow their collection; the lists show what the caller may see.
     rule(get, "/api/jobs", AccessRule.SignedIn)

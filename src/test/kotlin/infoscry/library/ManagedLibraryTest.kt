@@ -233,6 +233,43 @@ class ManagedLibraryTest {
         assertEquals("original.pdf", imported.managedPath.fileName.toString())
     }
 
+    @Test
+    fun `a cloned copy is hashed from its own bytes and kept private`() {
+        val source = sourceFile("scan.pdf", "cloned bytes")
+        val clones = mutableListOf<Path>()
+        val cloning = ManagedLibrary(paths, documents) { from, to ->
+            clones.add(to)
+            Files.copy(from, to)
+            true
+        }
+
+        val imported = cloning.importFile(nightfall, source)
+
+        assertEquals(1, clones.size, "the copy is made by cloning")
+        assertEquals(sha256Of(source), imported.document.sha256)
+        assertContentEquals(Files.readAllBytes(source), Files.readAllBytes(imported.managedPath))
+        if (infoscry.config.PrivatePermissions.posixSupported) {
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(imported.managedPath)))
+        }
+        assertEquals("cloned bytes", Files.readString(source))
+        assertEquals(emptyList(), tempFiles())
+    }
+
+    @Test
+    fun `a clone that fails falls back to copying`() {
+        val source = sourceFile("letter.txt", "copied bytes")
+        val failing = ManagedLibrary(paths, documents) { _, to ->
+            Files.writeString(to, "half")
+            false
+        }
+
+        val imported = failing.importFile(nightfall, source)
+
+        assertEquals(sha256Of(source), imported.document.sha256)
+        assertContentEquals(Files.readAllBytes(source), Files.readAllBytes(imported.managedPath))
+        assertEquals(emptyList(), tempFiles())
+    }
+
     private fun sourceFile(name: String, content: String): Path =
         Files.writeString(sourceDir.resolve(name), content)
 

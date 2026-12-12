@@ -313,10 +313,28 @@ infoscry import --collection Notes --wait /absolute/path/to/document.pdf
 The CLI sends each request to the running server (`INFOSCRY_URL`, default
 <http://127.0.0.1:8080>) and uploads the files it imports.
 
-Imports come only from the person's own computer: the web reader and the CLI
-upload each file, and the server never reads its own folders. Uploaded files
+Imports come from the person's own computer, uploaded file by file, or from a
+folder on the server that `INFOSCRY_SERVER_FOLDERS` makes available. Uploaded files
 wait in `<data directory>/uploads` and are removed a week later; an upload may
 be at most `INFOSCRY_UPLOAD_MAX_BYTES` (default 4 GiB).
+
+### Import folders on the server without uploading
+
+To import documents that are already on the server's machine without copying
+them through the browser, name their folders in `.env`, separated by `:`:
+
+```bash
+INFOSCRY_SERVER_FOLDERS=/Users/you/Documents/Archive:/Volumes/Archive/Scans
+```
+
+Editors then choose **A folder on the server** under **Add documents** and pick
+a folder below one of these; they never see or type a server path, and nothing
+outside these folders can be named, also not through a link. The files are only
+read. Each import still keeps its own immutable copy in the library, made as an
+APFS clone: on the same APFS volume as the library it takes no extra space until
+the original is changed, and elsewhere it is an ordinary copy. A folder that
+does not exist when the server starts, such as a disconnected disk, is not
+offered. Restart the server after changing the variable.
 
 ### Choose where imported documents are kept
 

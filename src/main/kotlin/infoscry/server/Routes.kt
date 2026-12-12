@@ -162,8 +162,12 @@ data class ImportItemApiView(
 @Serializable
 data class ImportRequest(
     val collection: String,
-    /** Files uploaded to the collection, by upload id. */
-    val uploads: List<String>,
+    /** Files uploaded to the collection, by upload id; or else [serverFolder]. */
+    val uploads: List<String> = emptyList(),
+    /** A folder of `INFOSCRY_SERVER_FOLDERS` to import without uploading; or else [uploads]. */
+    val serverFolder: ServerFolderRef? = null,
+    /** Whether a server folder's subfolders are imported too. */
+    val recursive: Boolean = false,
     // Extension lists; both default to empty, which means no filter.
     val include: List<String> = emptyList(),
     val exclude: List<String> = emptyList(),
@@ -181,12 +185,30 @@ data class ImportRequest(
 @Serializable
 data class ImportPreviewRouteRequest(
     val collection: String,
-    /** Files uploaded to the collection, by upload id. */
-    val uploads: List<String>,
+    /** Files uploaded to the collection, by upload id; or else [serverFolder]. */
+    val uploads: List<String> = emptyList(),
+    val serverFolder: ServerFolderRef? = null,
+    val recursive: Boolean = false,
     val include: List<String> = emptyList(),
     val exclude: List<String> = emptyList(),
     val method: String,
 )
+
+/** A folder below one of the server folders: the root's id and the path below it, `/` between names. */
+@Serializable
+data class ServerFolderRef(val root: String, val path: String = "")
+
+/** The paths an import reads and whether it descends into folders: the uploads, or one server folder. */
+internal fun AppContext.importSources(
+    collectionId: CollectionId,
+    uploads: List<String>,
+    serverFolder: ServerFolderRef?,
+    recursive: Boolean,
+): Pair<List<String>, Boolean> {
+    if (uploads.isEmpty() == (serverFolder == null)) throw BadRequestException("an import reads either uploads or one server folder")
+    if (serverFolder != null) return listOf(serverFolders.resolve(serverFolder.root, serverFolder.path).toString()) to recursive
+    return uploadPaths(collectionId, uploads) to false
+}
 
 /**
  * The answer to an import request.
@@ -369,11 +391,12 @@ fun Application.configureRoutes(
                         throw BadRequestException("unknown reading method")
                     }
                     val collection = context.collectionService.requireActiveByNameOrId(request.collection)
+                    val (sources, recursive) = context.importSources(collection.id, request.uploads, request.serverFolder, request.recursive)
                     val preview = context.importPreviewService.preview(
                         ServiceImportPreviewRequest(
                             collection = collection.id,
-                            paths = context.uploadPaths(collection.id, request.uploads),
-                            recursive = false,
+                            paths = sources,
+                            recursive = recursive,
                             include = request.include,
                             exclude = request.exclude,
                             method = method,
@@ -384,7 +407,10 @@ fun Application.configureRoutes(
                     call.respondJson(
                         HttpStatusCode.OK,
                         preview.copy(files = preview.files.map { file ->
-                            if (file.path.startsWith(uploadArea)) file.copy(path = java.nio.file.Path.of(file.path).fileName.toString()) else file
+                            when {
+                                file.path.startsWith(uploadArea) -> file.copy(path = java.nio.file.Path.of(file.path).fileName.toString())
+                                else -> context.serverFolders.displayPath(java.nio.file.Path.of(file.path))?.let { file.copy(path = it) } ?: file
+                            }
                         }),
                     )
                 }
@@ -393,7 +419,12 @@ fun Application.configureRoutes(
                 call.handle {
                     val request = call.receiveJsonRejectingUnknownFields<ImportRequest>()
                     call.requireCollectionRole(request.collection, infoscry.account.CollectionRole.EDITOR)
-                    val uploaded = context.uploadPaths(context.collectionService.requireActiveByNameOrId(request.collection).id, request.uploads)
+                    val (sources, recursive) = context.importSources(
+                        context.collectionService.requireActiveByNameOrId(request.collection).id,
+                        request.uploads,
+                        request.serverFolder,
+                        request.recursive,
+                    )
                     val method = try {
                         ReadingMethod.parse(request.method)
                     } catch (_: IllegalArgumentException) {
@@ -403,8 +434,8 @@ fun Application.configureRoutes(
                     val job = context.importStartService.start(
                         ImportStartRequest(
                             collectionId = CollectionId(request.collection),
-                            paths = uploaded,
-                            recursive = false,
+                            paths = sources,
+                            recursive = recursive,
                             include = request.include,
                             exclude = request.exclude,
                             method = method,

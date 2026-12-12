@@ -6,7 +6,7 @@ import * as api from './api';
 vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./api')>()),
   listReadingMethods: vi.fn(), previewImport: vi.fn(), startImport: vi.fn(), getJob: vi.fn(), getImportItems: vi.fn(),
-  cancelJob: vi.fn(), uploadFile: vi.fn(),
+  cancelJob: vi.fn(), uploadFile: vi.fn(), listServerFolders: vi.fn(),
 }));
 
 const methods: api.ReadingMethodList = { default: 'surya', methods: [
@@ -37,6 +37,7 @@ describe('ImportPanel', () => {
     vi.mocked(api.startImport).mockResolvedValue({ job });
     vi.mocked(api.getJob).mockResolvedValue(job);
     vi.mocked(api.getImportItems).mockResolvedValue({ items: [], total: 0 });
+    vi.mocked(api.listServerFolders).mockResolvedValue({ roots: [], path: '', folders: [], files: 0 });
   });
   afterEach(cleanup);
 
@@ -223,5 +224,51 @@ describe('ImportPanel', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
     await screen.findByRole('dialog');
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('offers no server folders when the server has none', async () => {
+    render(ImportPanel, { collectionId: 'c1', collectionName: 'Archive' });
+    await waitFor(() => expect(api.listServerFolders).toHaveBeenCalledWith('c1', undefined, undefined));
+    expect(screen.queryByRole('radio', { name: /folder on the server/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Upload files…' })).toBeTruthy();
+  });
+
+  it('imports a server folder without uploading it', async () => {
+    const roots = [{ id: '0', name: 'Archive' }];
+    vi.mocked(api.listServerFolders).mockImplementation(async (_collection, root, path) => path === 'Letters'
+      ? { roots, root: '0', path: 'Letters', folders: [{ name: '1950', path: 'Letters/1950' }], files: 3 }
+      : { roots, root: '0', path: '', folders: [{ name: 'Letters', path: 'Letters' }], files: 1 });
+    render(ImportPanel, { collectionId: 'c1', collectionName: 'Archive' });
+    await fireEvent.click(await screen.findByRole('radio', { name: 'A folder on the server' }));
+    expect(screen.queryByRole('button', { name: 'Upload files…' })).toBeNull();
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open Letters' }));
+    expect(await screen.findByText('3 files directly in this folder.')).toBeTruthy();
+    expect(screen.getByText('Archive / Letters')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Include subfolders' }));
+    await fireEvent.click(screen.getByRole('radio', { name: 'Only these extensions' }));
+    await fireEvent.input(screen.getByLabelText('Extensions'), { target: { value: 'pdf' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Import' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Read 4 pages with Surya' }));
+    await waitFor(() => expect(api.startImport).toHaveBeenCalledTimes(1));
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(api.previewImport).toHaveBeenCalledWith({
+      collection: 'c1', uploads: [], serverFolder: { root: '0', path: 'Letters' }, recursive: true, include: ['pdf'], exclude: [], method: 'surya',
+    });
+    expect(api.startImport).toHaveBeenCalledWith(expect.objectContaining({
+      uploads: [], serverFolder: { root: '0', path: 'Letters' }, recursive: true, include: ['pdf'], previewHash: 'confirmed-hash',
+    }));
+  });
+
+  it('goes back up from a server subfolder', async () => {
+    const roots = [{ id: '0', name: 'Archive' }];
+    vi.mocked(api.listServerFolders).mockImplementation(async (_collection, _root, path) => path === 'Letters'
+      ? { roots, root: '0', path: 'Letters', folders: [], files: 0 }
+      : { roots, root: '0', path: '', folders: [{ name: 'Letters', path: 'Letters' }], files: 0 });
+    render(ImportPanel, { collectionId: 'c1', collectionName: 'Archive' });
+    await fireEvent.click(await screen.findByRole('radio', { name: 'A folder on the server' }));
+    await fireEvent.click(await screen.findByRole('button', { name: 'Open Letters' }));
+    expect(await screen.findByText('No files directly in this folder.')).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Up to Archive' }));
+    expect(await screen.findByRole('button', { name: 'Open Letters' })).toBeTruthy();
   });
 });

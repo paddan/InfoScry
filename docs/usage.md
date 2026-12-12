@@ -35,7 +35,11 @@ version. The first person to approve or reject a new reading decides.
 3. Use **Upload files…** or **Upload folder…** to choose files or a folder on
    your own computer. A folder imports its top level; enable **Include
    subfolders** for everything under it. Hidden files are left out, and the
-   file types decide which files are imported.
+   file types decide which files are imported. When the server's administrator
+   has made folders available (`INFOSCRY_SERVER_FOLDERS`), **Source** also
+   offers **A folder on the server**: open the folder to import and press
+   **Import**. Nothing is uploaded, and the library's copy takes no extra space
+   when the folder is on the same disk as the library.
 4. Press **Import**. The chosen files are uploaded first; a file that is
    already in the collection is not uploaded again. The reading dialog opens next. Choose Tesseract, Surya or an
    enabled image-capable LLM profile. The collection default only pre-selects it.
@@ -58,10 +62,10 @@ An import continues after a reload or a server restart. When the collection has
 an unfinished import, Admin opens its import panel with the same progress bars
 and **Stop importing** button as when the import was started.
 
-Imports come only from your computer; the server never reads its own folders.
-Each imported file becomes an immutable managed copy in the collection's own
+Imports come from your computer or from a server folder the administrator made
+available; the server reads no other folder. Each imported file becomes an immutable managed copy in the collection's own
 directory of the server's library, duplicates are detected within each
-collection, and the files on your computer are unchanged.
+collection, and the original files are unchanged.
 
 A new archive starts empty. Older archives retain an existing automatic
 `Default` collection, which you can rename or delete. You may also create a

@@ -144,6 +144,12 @@ Users no longer import from paths on their own machine. Two sources:
   The import start dialog follows the upload, as today.
 - **No import roots** (amended 2026-11-06). Imports come only from the client's computer: a folder is
   uploaded file by file. The server never reads its own folders, so there is no import root to browse.
+- **Server folders** (amended 2026-12-12, supersedes the previous item for configured folders). The
+  administrator may name folders in `INFOSCRY_SERVER_FOLDERS`; editors browse below them and import one folder
+  without uploading it. Nothing outside them can be named (real paths, links resolved). The import still keeps
+  an immutable managed copy, made with `clonefile(2)` so that on the library's APFS volume it takes no extra
+  space; elsewhere it is an ordinary copy. Reading the files in place without a copy was considered and
+  rejected: a changed, moved or deleted original would silently invalidate what was read.
 - **Library location.** Imported documents are kept in one directory per collection under the server's
   library: `<data>/library`, or the directory `INFOSCRY_LIBRARY_DIR` names (set in `.env`).
 

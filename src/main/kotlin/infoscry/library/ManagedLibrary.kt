@@ -47,8 +47,8 @@ data class ManagedImport(
  * - the same bytes are stored once per collection, and twice across collections;
  * - a document directory appears only after the bytes are fully copied, so a failure or a crash
  *   never leaves a half-written original or a row pointing at one;
- * - the copy is streamed once while being hashed, so an import costs one read pass and bounded
- *   memory regardless of file size.
+ * - the copy is an APFS clone where possible, hashed from the clone itself, and otherwise streamed once
+ *   while being hashed, so an import costs one read pass and bounded memory regardless of file size.
  *
  * The unique `(collection_id, sha256)` index is the authority on duplicates: the lookup before
  * copying avoids the work in the common case, and a losing race is resolved by the index and by
@@ -60,6 +60,8 @@ data class ManagedImport(
 class ManagedLibrary(
     private val paths: AppPaths,
     private val documents: DocumentStore,
+    /** Makes a copy-on-write clone; `false` when it cannot, and the bytes are copied instead. Tests replace it. */
+    private val cloner: (Path, Path) -> Boolean = FileCloner::clone,
 ) {
 
     /**
@@ -102,7 +104,7 @@ class ManagedLibrary(
             *PrivatePermissions.fileAttributes(),
         )
         try {
-            val copied = copyWhileHashing(canonicalSource, temporary)
+            val copied = cloneAndHash(canonicalSource, temporary) ?: copyWhileHashing(canonicalSource, temporary)
             return publish(collectionId, canonicalSource, temporary, copied, onDocumentCreated)
         } finally {
             Files.deleteIfExists(temporary)
@@ -169,6 +171,39 @@ class ManagedLibrary(
         document.id,
         extensionOf(document.originalFilename),
     )
+
+    /**
+     * Clones [source] to [target] and hashes the clone, or answers `null` with [target] left empty for a copy.
+     *
+     * The clone is hashed, not the source: what is recorded is what was kept, also when the source changes while it
+     * is being imported. A clone takes the source's permissions, so it is made private like a copy.
+     */
+    private fun cloneAndHash(source: Path, target: Path): CopiedBytes? {
+        Files.deleteIfExists(target)
+        val cloned = try {
+            cloner(source, target)
+        } catch (_: IOException) {
+            false
+        }
+        if (!cloned) {
+            Files.deleteIfExists(target)
+            Files.createFile(target, *PrivatePermissions.fileAttributes())
+            return null
+        }
+        PrivatePermissions.hardenFile(target)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        Files.newInputStream(target).use { input ->
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+                size += read
+            }
+        }
+        return CopiedBytes(sha256 = digest.digest().toHex(), sizeBytes = size)
+    }
 
     private fun copyWhileHashing(source: Path, target: Path): CopiedBytes {
         val digest = MessageDigest.getInstance("SHA-256")

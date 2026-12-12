@@ -1285,10 +1285,16 @@ export type ReadingMethodOption = {
   external: boolean;
 };
 export type ReadingMethodList = { methods: ReadingMethodOption[]; default: string | null };
+/** A folder below one of the server's import folders: the root's id and the path below it. */
+export type ServerFolderRef = { root: string; path: string };
 export type ImportPreviewRequest = {
   collection: string;
-  /** Files uploaded to the collection from this computer, by upload id: the only thing an import reads. */
+  /** Files uploaded to the collection from this computer, by upload id; empty when a server folder is read. */
   uploads: string[];
+  /** A folder the server's administrator made available, read in place of uploads. */
+  serverFolder?: ServerFolderRef;
+  /** Whether a server folder's subfolders are read too. */
+  recursive?: boolean;
   include: string[];
   exclude: string[];
   method: string;
@@ -1328,6 +1334,24 @@ export async function uploadFile(collectionId: string, file: File): Promise<Uplo
     body: file,
   });
   return (await readJson(await sendWithSessionRetry(send, 'CSRF_TOKEN_INVALID'))) as Upload;
+}
+
+/** One server folder as an importer browses it; `roots` is empty when the server offers none. */
+export type ServerFolders = {
+  roots: { id: string; name: string }[];
+  root?: string | null;
+  path: string;
+  folders: { name: string; path: string }[];
+  files: number;
+};
+
+/** Lists a server folder an editor may import; without [root], the first root's top folder. */
+export async function listServerFolders(collectionId: string, root?: string, path?: string): Promise<ServerFolders> {
+  const query = new URLSearchParams();
+  if (root !== undefined) query.set('root', root);
+  if (path !== undefined && path !== '') query.set('path', path);
+  const suffix = query.size > 0 ? `?${query}` : '';
+  return (await readJson(await fetch(`/api/collections/${encodeURIComponent(collectionId)}/server-folders${suffix}`))) as ServerFolders;
 }
 
 export async function previewImport(request: ImportPreviewRequest): Promise<ImportPreview> {

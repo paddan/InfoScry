@@ -226,9 +226,16 @@ class AppContext private constructor(
                 enumerateImportSources(sources, recursive, ignore, selection)
             },
             ignorePatterns = { collectionId -> collectionService.ignorePatterns(collectionId) },
-            allowPaths = uploadAreas::requireAllowed,
+            // An upload of this collection, or a file in a server folder the administrator made available.
+            allowPaths = { collectionId, sources ->
+                val elsewhere = sources.filterNot(serverFolders::contains)
+                if (elsewhere.isNotEmpty()) uploadAreas.requireAllowed(collectionId, elsewhere)
+            },
         )
     }
+
+    /** The server folders `INFOSCRY_SERVER_FOLDERS` makes available for importing without uploading. */
+    val serverFolders: infoscry.jobs.ServerFolders by lazy { infoscry.jobs.ServerFolders.configured() }
 
     /** Where imports read from: each collection's upload area, holding the files people uploaded. */
     val uploadAreas: infoscry.jobs.UploadAreas by lazy { infoscry.jobs.UploadAreas(paths.uploadsDir) }
