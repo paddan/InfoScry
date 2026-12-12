@@ -550,6 +550,30 @@ class OfficeExtractorsTest {
         )
     }
 
+    @Test
+    fun `the generated fixtures do not depend on the machine's locale`() {
+        // POI stamps new text runs with the JVM's locale, so a generator that leaves it alone writes
+        // `sv-SE` on one machine and `en-US` on another.
+        val defaultLocale = java.util.Locale.getDefault()
+        try {
+            listOf("sv-SE", "de-DE", "ja-JP").forEach { tag ->
+                java.util.Locale.setDefault(java.util.Locale.forLanguageTag(tag))
+                val regenerated = infoscry.fixtures.OfficeFixtureGenerator.writeAll(
+                    Files.createTempDirectory("infoscry-office-locale"),
+                    withConvertedLegacyWord = false,
+                )
+                regenerated.forEach { path ->
+                    assertTrue(
+                        readAll(path).contentEquals(readAll(fixtureDirectory().resolve(path.fileName.toString()))),
+                        "${path.fileName} generated under $tag differs from the committed fixture",
+                    )
+                }
+            }
+        } finally {
+            java.util.Locale.setDefault(defaultLocale)
+        }
+    }
+
     private fun officeExtractors(): List<Pair<String, DocumentExtractor>> = listOf(
         "sample.docx" to WordExtractor(OfficeFormat.OOXML),
         "sample.doc" to WordExtractor(OfficeFormat.LEGACY),
