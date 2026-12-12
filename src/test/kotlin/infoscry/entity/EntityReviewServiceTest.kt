@@ -79,6 +79,33 @@ class EntityReviewServiceTest {
     }
 
     @Test
+    fun `a type correction must use the collection vocabulary`() {
+        commit("d1", "u1", HASH_A, "Anna Berg")
+        val (id, version) = mention("d1")
+        val decision = ClaimDecision.Correct(mapOf("type" to JsonPrimitive("WITNESS")))
+        assertFailsWith<infoscry.storage.InvalidEntityReviewException> { review.reviewMention(collectionId, id, version, decision) }
+        store.setOntology(collectionId, listOf(OntologyType("WITNESS", "Named witnesses", emptyList())), store.ontology(collectionId).version)
+        assertEquals("WITNESS", review.reviewMention(collectionId, id, version, decision).type.name)
+    }
+
+    @Test
+    fun `keeping a reviewed property never confirms a different value`() {
+        val key = UnitKey(collectionId, DocumentId("d1"), ContentUnitId("u1"), HASH_A, "1-old")
+        fun answer(value: String) = ValidatedAnswer(listOf(ValidMention(
+            0, EntityType.PERSON, "Anna", "anna", false, null, "Anna 10 to 11 kg", null, null,
+            listOf(ValidPropertyValue("weight", "NUMBER", "kg", value)),
+        )), emptyList(), 0)
+        store.commitUnit(key, "profile", "model", "first", answer("10"))
+        val (old, version) = mention("d1")
+        review.reviewMention(collectionId, old, version, ClaimDecision.Confirm)
+        store.commitUnit(key.copy(schemaVersion = "1-new"), "profile", "model", "second", answer("11"))
+        texts[key.unitId] = "Anna 10 to 11 kg"
+        review.keepOutdated(collectionId, old, currentVersion(old))
+        assertEquals("10", scalar("SELECT properties->0->>'value' FROM entity_mentions WHERE status = 'CONFIRMED'"))
+        assertEquals("11", scalar("SELECT properties->0->>'value' FROM entity_mentions WHERE status = 'UNREVIEWED'"))
+    }
+
+    @Test
     fun `accepting a proposal merges and the old id redirects`() {
         commit("d1", "u1", HASH_A, "Anna Berg")
         commit("d2", "u2", HASH_A, "Anna Berg")

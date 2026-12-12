@@ -12,6 +12,7 @@ data class AnswerMention(
     val excerpt: String,
     val time: AnswerTime? = null,
     val place: Int? = null,
+    val properties: Map<String, String> = emptyMap(),
 )
 
 /** One relation as the model answers it; [subject] and [obj] are positions in the answer's mention list. */
@@ -38,7 +39,18 @@ data class AnswerTime(
 data class ExtractionAnswer(val mentions: List<AnswerMention>, val relations: List<AnswerRelation> = emptyList())
 
 /** The answer's JSON Schema: sent as the structured-output format and quoted in the prompt. */
-const val ANSWER_JSON_SCHEMA: String = """{
+fun answerJsonSchema(types: List<OntologyType> = emptyList()): String {
+    val names = (listOf("PERSON", "ORGANIZATION", "PLACE", "EVENT") + types.map { it.name }).distinct().joinToString(",") { "\"$it\"" }
+    val schema = ANSWER_JSON_SCHEMA_TEMPLATE.replace("{{TYPE_NAMES}}", names)
+    if (types.isEmpty()) return schema.replace("{{PROPERTY_FIELD}}", "")
+    val propertyNames = types.flatMap { it.properties }.map { it.name }.distinct().joinToString(",") { "\"$it\"" }
+    val propertyField = if (propertyNames.isBlank()) "" else ", \"properties\": {\"type\":\"object\",\"propertyNames\":{\"enum\":[$propertyNames]},\"additionalProperties\":{\"type\":\"string\"}}"
+    return schema.replace("{{PROPERTY_FIELD}}", propertyField)
+}
+
+val ANSWER_JSON_SCHEMA: String get() = answerJsonSchema()
+
+private const val ANSWER_JSON_SCHEMA_TEMPLATE: String = """{
   "type": "object",
   "additionalProperties": false,
   "required": ["mentions", "relations"],
@@ -50,12 +62,13 @@ const val ANSWER_JSON_SCHEMA: String = """{
         "additionalProperties": false,
         "required": ["type", "name", "excerpt"],
         "properties": {
-          "type": {"enum": ["PERSON", "ORGANIZATION", "PLACE", "EVENT"]},
+          "type": {"enum": [{{TYPE_NAMES}}]},
           "name": {"type": "string"},
           "description": {"type": ["string", "null"]},
           "excerpt": {"type": "string"},
           "time": {"${'$'}ref": "#/${'$'}defs/time"},
           "place": {"type": ["integer", "null"]}
+          {{PROPERTY_FIELD}}
         }
       }
     },

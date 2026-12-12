@@ -632,10 +632,10 @@ class InvestigationTools(
         const val TOOL_ENTITY_PROFILE = "entity_profile"
         const val TOOL_ENTITY_CONNECTIONS = "entity_connections"
         const val NOT_CITABLE = "Results point to units; read them with read_content_unit before citing."
-        const val FIND_ENTITIES_DESCRIPTION = "Find people, organizations, places and events extracted from this collection by name and type, with how often they are mentioned. $NOT_CITABLE"
+        const val FIND_ENTITIES_DESCRIPTION = "Find entities extracted from this collection by name and type, with how often they are mentioned. $NOT_CITABLE"
         const val ENTITY_PROFILE_DESCRIPTION = "List one entity's timeline, relations and mentions, each with the content unit it comes from and whether it was reviewed. $NOT_CITABLE"
         const val ENTITY_CONNECTIONS_DESCRIPTION = "Show how two entities connect: units mentioning both, relations between them, and up to five entities linked to both. $NOT_CITABLE"
-        const val FIND_ENTITIES_SCHEMA = """{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","enum":["PERSON","ORGANIZATION","PLACE","EVENT"]},"reviewedOnly":{"type":"boolean"},"limit":{"type":"integer"}}}"""
+        const val FIND_ENTITIES_SCHEMA = """{"type":"object","properties":{"name":{"type":"string"},"type":{"type":"string","description":"An uppercase core or collection type identifier"},"reviewedOnly":{"type":"boolean"},"limit":{"type":"integer"}}}"""
         const val ENTITY_PROFILE_SCHEMA = """{"type":"object","properties":{"entityId":{"type":"string"},"reviewedOnly":{"type":"boolean"},"limit":{"type":"integer"}},"required":["entityId"]}"""
         const val ENTITY_CONNECTIONS_SCHEMA = """{"type":"object","properties":{"entityId":{"type":"string"},"otherEntityId":{"type":"string"},"reviewedOnly":{"type":"boolean"}},"required":["entityId","otherEntityId"]}"""
 

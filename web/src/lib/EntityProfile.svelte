@@ -25,6 +25,22 @@
     void load();
   }
 
+  $: mentionLines = profile?.mentions.flatMap((group) => group.lines) ?? [];
+  $: disagreements = (() => {
+    const groups = new Map<string, { name: string; kind: string; unit?: string | null; values: Map<string, EntityLine[]> }>();
+    for (const line of mentionLines) for (const property of line.properties ?? []) {
+      if (property.kind === 'TEXT') continue;
+      const key = `${property.name}\u0000${property.kind}\u0000${property.unit ?? ''}`;
+      let group = groups.get(key);
+      if (!group) { group = { name: property.name, kind: property.kind, unit: property.unit, values: new Map() }; groups.set(key, group); }
+      const sources = group.values.get(property.value) ?? [];
+      sources.push(line);
+      group.values.set(property.value, sources);
+    }
+    return [...groups.values()].filter((group) => group.values.size > 1);
+  })();
+  $: typeName = TYPE_NAMES[profile?.type ?? ''] ?? (profile?.type ?? '').toLowerCase().split('_').map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(' ');
+
   async function load(): Promise<void> {
     loadError = null;
     try {
@@ -78,10 +94,25 @@
     <p role="status">Loading…</p>
   {:else}
     <header>
-      <h2 id="entity-heading">{profile.displayName} <span class="type">· {TYPE_NAMES[profile.type]}</span></h2>
+      <h2 id="entity-heading">{profile.displayName} <span class="type">· {typeName}</span></h2>
       <label class="check"><input type="checkbox" bind:checked={reviewedOnly} /> Reviewed only</label>
     </header>
     {#if profile.names.length > 0}<p class="also">Also: {profile.names.join(', ')}</p>{/if}
+    {#if disagreements.length > 0}
+      <section aria-label="Values to compare">
+        <h3>Values to compare</h3>
+        <p class="hint">These values differ across mentions. Compare their sources before treating them as a conflict.</p>
+        {#each disagreements as disagreement (`${disagreement.name}:${disagreement.kind}:${disagreement.unit ?? ''}`)}
+          <h4>{disagreement.name} ({disagreement.kind}{disagreement.unit ? `, ${disagreement.unit}` : ''})</h4>
+          {#each [...disagreement.values.entries()] as [value, sources] (value)}
+            <p><strong>{value}</strong></p>
+            <ul>{#each sources as source (`${source.claimId}:${source.documentId}`)}
+              <li><EntityLineView line={source} {canEdit} {busy} text={`${source.documentTitle}: “${source.excerpt}”`} onOpen={onOpenLine} onDecide={decide} /></li>
+            {/each}</ul>
+          {/each}
+        {/each}
+      </section>
+    {/if}
     <p class="counts">
       {profile.mentionCount} {profile.mentionCount === 1 ? 'mention' : 'mentions'} in {profile.documentCount}
       {profile.documentCount === 1 ? 'document' : 'documents'}{profile.toReview > 0 ? ` · ${profile.toReview} to review` : ''}
@@ -128,7 +159,12 @@
       <h4>{group.documentTitle} ({group.lines.length})</h4>
       <ul aria-label={`Mentions in ${group.documentTitle}`}>
         {#each group.lines as line (line.claimId)}
-          <li><EntityLineView {line} {canEdit} {busy} text={`“${line.excerpt}”`} onOpen={onOpenLine} onDecide={decide} /></li>
+          <li>
+            {#if line.properties?.length}
+              <dl>{#each line.properties as property (`${property.name}:${property.value}`)}<dt>{property.name}</dt><dd>{property.value}{property.unit ? ` ${property.unit}` : ''}</dd>{/each}</dl>
+            {/if}
+            <EntityLineView {line} {canEdit} {busy} text={`“${line.excerpt}”`} onOpen={onOpenLine} onDecide={decide} />
+          </li>
         {/each}
       </ul>
     {/each}

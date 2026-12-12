@@ -86,7 +86,7 @@ class ListEntitiesCommand : CliktCommand(name = "list") {
 
     private val collection by argument("collection", help = "The collection's name or id")
 
-    private val type by option("--type", help = "PERSON, ORGANIZATION, PLACE or EVENT")
+    private val type by option("--type", help = "A core or collection-defined entity type")
 
     private val name by option("--name", help = "Only names containing this")
 

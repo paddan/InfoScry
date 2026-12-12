@@ -35,6 +35,21 @@ class EntityExtractorTest {
     }
 
     @Test
+    fun `extended schema shrinks text windows until the complete request fits`() = runBlocking {
+        val text = "Alpha sentence. Beta sentence. Gamma sentence. ".repeat(4)
+        val client = ScriptedClient(listOf({ LlmCompletion("""{"mentions":[],"relations":[]}""") }))
+        val types = listOf(OntologyType("CUSTOM", "A configured type", listOf(OntologyProperty("detail", "TEXT"))))
+        val emptyRequest = LlmRequest(listOf(infoscry.llm.LlmMessage("system", EntityExtractor.systemPrompt("sv", types)), infoscry.llm.LlmMessage("user", "")), maxOutputTokens = 100)
+        val context = infoscry.llm.RequestBudget(100_000, safetyMargin = 0).measure(emptyRequest).serializedBytes + 220
+        val extractor = EntityExtractor(client, maxInputBytes = 10_000, maxOutputTokens = 100, contextWindow = context)
+        val outcome = extractor.extract(input(text), types)
+        assertIs<ExtractionOutcome.Done>(outcome)
+        assertTrue(client.requests.size > 1)
+        assertTrue(client.requests.all { infoscry.llm.RequestBudget(context, safetyMargin = 0).fit(it) })
+        assertTrue(client.requests.first().messages.first().content.contains("CUSTOM"))
+    }
+
+    @Test
     fun `a truncated completion fails with ENTITY_EXTRACTION_TRUNCATED`() = runBlocking {
         val client = ScriptedClient(listOf({ LlmCompletion("""{"mentions":[""", truncated = true) }))
         assertEquals(ExtractionOutcome.Failed("ENTITY_EXTRACTION_TRUNCATED"), EntityExtractor(client, 10_000).extract(input("x")))
@@ -129,6 +144,27 @@ class EntityExtractorTest {
         assertEquals(1, relation.obj)
         val merged = ExtractionValidator.parse(outcome.answerJson)
         assertEquals(3, merged.mentions.size)
+    }
+
+    @Test
+    fun `window splitting keeps UTF-16 surrogate pairs intact`() {
+        val source = "😀😀😀😀"
+        val windows = EntityExtractor(ScriptedClient(emptyList()), maxInputBytes = 5).windows(source)
+        assertEquals(source, windows.joinToString(""))
+        assertTrue(windows.all { chunk ->
+            var index = 0
+            while (index < chunk.length) {
+                val char = chunk[index]
+                if (Character.isHighSurrogate(char)) {
+                    if (index + 1 >= chunk.length || !Character.isLowSurrogate(chunk[index + 1])) return@all false
+                    index += 2
+                } else {
+                    if (Character.isLowSurrogate(char)) return@all false
+                    index++
+                }
+            }
+            true
+        })
     }
 
     @Test

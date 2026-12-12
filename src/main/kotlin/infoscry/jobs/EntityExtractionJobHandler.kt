@@ -46,16 +46,20 @@ class EntityExtractionJobHandler(
         val payload = EntityExtractionJobPayload.decode(job.payload)
         val profile = profiles(payload.profileId)?.takeIf { it.enabled }
             ?: throw EntityExtractionFailedException(EntityExtractor.PROFILE_UNAVAILABLE, "The chosen LLM profile is not available.")
-        val plan = service().plan(collectionId, payload.documentIds?.map { infoscry.domain.DocumentId(it) }, payload.again)
+        val plan = service().plan(collectionId, payload.documentIds?.map { infoscry.domain.DocumentId(it) }, payload.again, payload.ontology)
 
         stage.run("entity-retire") { plan.retired.forEach { (collection, unit) -> store.retireUnit(collection, unit) } }
         plan.reuse.forEach { planned -> stage.run("entity-reuse") { reuse(planned) } }
 
-        val toRead = plan.toRead.take(payload.maxUnits)
-        val leftForLater = plan.toRead.size - toRead.size
-        stage.reportProgress(completed = 0, total = toRead.size)
-        val done = AtomicInteger()
-        val failed = AtomicInteger()
+        val attempted = store.attemptedUnits(job.id.value)
+        val remaining = plan.toRead.filterNot { it.unit.id.value in attempted }
+        val toRead = remaining.take((payload.maxUnits - attempted.size).coerceAtLeast(0))
+        val leftForLater = remaining.size - toRead.size
+        val total = attempted.size + toRead.size
+        stage.reportProgress(completed = attempted.size, total = total)
+        val successes = attempted.values.count { it }
+        val done = AtomicInteger(successes)
+        val failed = AtomicInteger(attempted.size - successes)
         val skipped = AtomicInteger(plan.skipped.values.sum())
         val progress = Mutex()
         val firstCodes = mutableListOf<String>()
@@ -67,6 +71,7 @@ class EntityExtractionJobHandler(
                         permits.withPermit {
                             val outcome = extractor.extract(
                                 ExtractionInput(planned.document.title, planned.unit.locator.describe(), language(collectionId), planned.unit.extractedText),
+                                payload.ontology,
                             )
                             stage.run("entity-unit") {
                                 if (!source.exists(planned.document.id)) {
@@ -75,18 +80,18 @@ class EntityExtractionJobHandler(
                                 }
                                 when (outcome) {
                                     is ExtractionOutcome.Done -> {
-                                        store.commitUnit(planned.key, profile.id, profile.model, outcome.answerJson, outcome.answer)
+                                        store.commitUnit(planned.key, profile.id, profile.model, outcome.answerJson, outcome.answer, payload.ontology, job.id.value)
                                         done.incrementAndGet()
                                     }
                                     is ExtractionOutcome.Failed -> {
-                                        store.recordFailure(planned.key, profile.id, profile.model, outcome.code)
+                                        store.recordFailure(planned.key, profile.id, profile.model, outcome.code, job.id.value)
                                         failed.incrementAndGet()
                                         synchronized(firstCodes) { firstCodes += outcome.code }
                                     }
                                 }
                             }
                             progress.withLock {
-                                stage.reportProgress(completed = done.get() + failed.get() + (skipped.get() - plan.skipped.values.sum()), total = toRead.size)
+                                stage.reportProgress(completed = done.get() + failed.get() + (skipped.get() - plan.skipped.values.sum()), total = total)
                             }
                         }
                     }
@@ -105,8 +110,8 @@ class EntityExtractionJobHandler(
         val stored = store.extraction(planned.key) ?: return
         val json = stored.answerJson ?: return
         if (!source.exists(planned.document.id)) return
-        val answer = ExtractionValidator.validate(ExtractionValidator.parse(json), planned.unit.extractedText)
-        store.commitUnit(planned.key, stored.profileId ?: "", "", json, answer)
+        val answer = ExtractionValidator.validate(ExtractionValidator.parse(json), planned.unit.extractedText, stored.ontology)
+        store.commitUnit(planned.key, stored.profileId ?: "", "", json, answer, stored.ontology)
     }
 
     private fun summary(done: Int, failed: Int, skipped: Int): String =

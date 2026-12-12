@@ -272,6 +272,15 @@ with the passages that name them.
   collection default* changes it), see how many passages will be read, how many are already current and the
   estimated cost, and approve sending them. *Extract again* reads current passages again. Starting while a run is
   going shows that run.
+- *What is extracted* at the top of the **People & places** tab lists the built-in types and the collection's own.
+  Editors choose *Edit types and properties* to add a type, such as Vehicle, or a property of a built-in type, such
+  as a person's height. A property is text, a number with a unit, a date or one of a list. A value is kept only when
+  the passage states it: a number followed by the unit as written (kg does not match kilograms), a date as
+  YYYY-MM-DD, or one of the listed words. Each field shows what is wrong before anything is saved.
+- New passages use the saved types. After saving, *Extract again…* opens the extraction with *Extract again* chosen,
+  and the extraction dialog says how many passages were read with earlier types. The import and *Scan again* dialogs
+  name the types they extract. Entity profiles show extracted values alongside their source passages and group
+  differing comparable values for review.
 - The import and *Scan again* dialogs offer *Extract people, places and events with: None | <profile>*. The
   extraction starts once the documents are read, for those documents only.
 - The list filters by name and type; *Reviewed only* hides what nobody has confirmed. An entity page shows the

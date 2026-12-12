@@ -91,7 +91,7 @@ class EntityReadStore(private val database: Database) {
         } ?: return@read EntityLookup.Gone
         val visible = connection.createArrayOf("text", statuses.map { it.name }.toTypedArray())
         val mentions = connection.prepareStatement(
-            "SELECT ${lineColumns("m")}, m.name AS other_name, NULL AS label, NULL AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
+            "SELECT ${lineColumns("m")}, m.properties, m.name AS other_name, NULL AS label, NULL AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
                 "FROM entity_mentions m ${lineJoins("m")} WHERE m.entity_id = ? AND m.status = ANY (?) ORDER BY d.original_filename, m.unit_id, m.position",
         ).use { statement ->
             statement.setString(1, entity)
@@ -141,7 +141,7 @@ class EntityReadStore(private val database: Database) {
             val b = resolve(connection, collectionId, second.value)?.getOrNull() ?: return@read null
             val visible = connection.createArrayOf("text", statuses.map { it.name }.toTypedArray())
             val shared = connection.prepareStatement(
-                "SELECT ${lineColumns("m1")}, m1.name AS other_name, NULL AS label, m2.entity_id AS other_entity, m1.time_text, m1.date_from, " +
+                "SELECT ${lineColumns("m1")}, m1.properties, m1.name AS other_name, NULL AS label, m2.entity_id AS other_entity, m1.time_text, m1.date_from, " +
                     "m1.date_to, m1.clock_from FROM entity_mentions m1 JOIN entity_mentions m2 ON m2.unit_id = m1.unit_id " +
                     "AND m2.text_sha256 = m1.text_sha256 ${lineJoins("m1")} WHERE m1.entity_id = ? AND m2.entity_id = ? " +
                     "AND m1.status = ANY (?) AND m2.status = ANY (?) ORDER BY m1.unit_id, m1.position LIMIT 20",
@@ -202,7 +202,7 @@ class EntityReadStore(private val database: Database) {
     /** Outdated claims and the new unreviewed claims of their unit, for the review list. */
     fun outdated(collectionId: CollectionId): List<Pair<EntityLine, List<EntityLine>>> = database.read { connection ->
         val old = connection.prepareStatement(
-            "SELECT ${lineColumns("m")}, m.name AS other_name, NULL AS label, m.entity_id AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
+            "SELECT ${lineColumns("m")}, m.properties, m.name AS other_name, NULL AS label, m.entity_id AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
                 "FROM entity_mentions m ${lineJoins("m")} WHERE m.collection_id = ? AND m.status = 'OUTDATED' ORDER BY d.original_filename, m.unit_id LIMIT 500",
         ).use { statement ->
             statement.setString(1, collectionId.value)
@@ -210,7 +210,7 @@ class EntityReadStore(private val database: Database) {
         }
         old.map { line ->
             val fresh = connection.prepareStatement(
-                "SELECT ${lineColumns("m")}, m.name AS other_name, NULL AS label, m.entity_id AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
+                "SELECT ${lineColumns("m")}, m.properties, m.name AS other_name, NULL AS label, m.entity_id AS other_entity, m.time_text, m.date_from, m.date_to, m.clock_from " +
                     "FROM entity_mentions m ${lineJoins("m")} WHERE m.unit_id = ? AND m.status = 'UNREVIEWED' ORDER BY m.position",
             ).use { statement ->
                 statement.setString(1, line.unitId)
@@ -279,6 +279,7 @@ class EntityReadStore(private val database: Database) {
         val changed = getBoolean("changed")
         return EntityLine(
             kind = kind,
+            properties = if (kind == "MENTION") LOCATOR_JSON.decodeFromString(getString("properties")) else emptyList(),
             claimId = getString("claim_id"),
             version = getLong("version"),
             documentId = getString("document_id"),

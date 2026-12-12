@@ -2,18 +2,22 @@
   import {
     ApiError,
     getEntityReview,
+    getEntityOntology,
     getEntitySettings,
     listEntities,
     listLlmProfiles,
     type EntityLine,
     type EntityListRow,
     type EntityType,
+    type EntityOntology,
     type JobApiView,
     type LlmProfile,
   } from './api';
   import EntityExtractionDialog from './EntityExtractionDialog.svelte';
   import EntityProfile from './EntityProfile.svelte';
   import EntityReview from './EntityReview.svelte';
+  import OntologyEditor from './OntologyEditor.svelte';
+  import { typeLabel } from './ontology';
 
   export let collectionId: string;
   export let collectionName: string;
@@ -45,6 +49,37 @@
   let dialogDefault: string | null = null;
   let notice: string | null = null;
   let request = 0;
+  let ontology: EntityOntology = { version: 0, types: [] };
+  let ontologyLoad = 0;
+  let ontologyCollection = '';
+  let ontologyReady = false;
+  let dialogAgain = false;
+
+  $: if (collectionId !== ontologyCollection) {
+    ontologyCollection = collectionId;
+    ontologyReady = false;
+    ontology = { version: 0, types: [] };
+    type = '';
+    void loadOntology(collectionId);
+  }
+
+  async function loadOntology(collection: string): Promise<void> {
+    if (!collection) return;
+    const mine = ++ontologyLoad;
+    try {
+      const current = await getEntityOntology(collection);
+      if (mine !== ontologyLoad || collection !== collectionId) return;
+      ontology = current;
+      ontologyReady = true;
+    } catch (failure) { if (mine === ontologyLoad) error = describe(failure); }
+  }
+
+  $: typeOptions = [
+    ...TYPES,
+    ...ontology.types
+      .filter((item) => !TYPES.some((core) => core.value === item.name))
+      .map((item) => ({ value: item.name, label: typeLabel(item.name) })),
+  ];
 
   $: void reload(collectionId, type, reviewedOnly);
   $: if (collectionId) view = 'list';
@@ -89,8 +124,9 @@
     void reload(collectionId, type, reviewedOnly);
   }
 
-  async function openDialog(): Promise<void> {
+  async function openDialog(again = false): Promise<void> {
     notice = null;
+    dialogAgain = again;
     try {
       const [profiles, settings] = await Promise.all([listLlmProfiles(), getEntitySettings(collectionId)]);
       dialogDefault = settings.defaultProfileId;
@@ -124,10 +160,23 @@
   <header>
     <h2 id="entities-heading">People & places — {collectionName}</h2>
     {#if canEdit}
-      <button type="button" onclick={openDialog}>Extract people, places and events…</button>
+      <button type="button" onclick={() => openDialog()}>Extract people, places and events…</button>
     {/if}
   </header>
   {#if notice !== null}<p role="status" class="notice">{notice}</p>{/if}
+  {#if view === 'list'}
+    {#key collectionId}
+      <OntologyEditor
+        {collectionId}
+        {ontology}
+        ready={ontologyReady}
+        {canEdit}
+        onSaved={(saved) => (ontology = saved)}
+        onReload={() => loadOntology(collectionId)}
+        onExtractAgain={() => openDialog(true)}
+      />
+    {/key}
+  {/if}
 
   {#if view === 'entity'}
     <EntityProfile {collectionId} {entityId} {canEdit} {onOpenLine} onOpenEntity={openEntity} onBack={backToList} />
@@ -139,7 +188,7 @@
       <label>Search names <input type="search" bind:value={name} /></label>
       <label>Type
         <select bind:value={type}>
-          {#each TYPES as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+          {#each typeOptions as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
         </select>
       </label>
       <label class="check"><input type="checkbox" bind:checked={reviewedOnly} /> Reviewed only</label>
@@ -177,6 +226,8 @@
     {collectionName}
     profiles={dialogProfiles}
     defaultProfileId={dialogDefault}
+    {ontology}
+    initialAgain={dialogAgain}
     onClose={() => (dialogProfiles = null)}
     onStarted={started}
   />

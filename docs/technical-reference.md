@@ -445,8 +445,13 @@ The [design](specs/2026-10-23-collection-glossary-design.md) is implemented.
 
 ## People, places and events
 
-The [design](specs/2026-12-06-entity-extraction-design.md) is implemented (core types only; per-collection
-extensions are phase 2).
+The [core design](specs/2026-12-06-entity-extraction-design.md) and
+[collection ontology extensions](specs/2026-12-11-collection-ontology-design.md) share the same PostgreSQL claim tables.
+
+- Editors update definitions with the collection version through `GET/PUT /api/collections/{id}/entities/ontology`.
+  Migration 008 stores definitions on the collection. Migration 009 stores the schema fingerprint,
+  definition snapshot and typed mention values. Queued jobs retain their settings across restarts.
+  A completed answer can restore its claims after a settings change without another model call.
 
 - **Storage** (migration 007). `entity_extractions` keeps each unit's raw answer per
   `(unit_id, text_sha256, schema_version)` with `DONE`/`FAILED` and a failure count, so no unit text is sent twice.
@@ -582,7 +587,7 @@ sign-in and administration events.
 
 Imported instructions are untrusted source data. LLM tools use collection-scoped
 opaque IDs: they cannot switch collections, access arbitrary paths or browse
-the web. Windows, knowledge graphs, DRM bypass and an external MCP server are
+the web. Windows, external graph databases, DRM bypass and an external MCP server are
 outside scope.
 
 ## LLM profiles and model catalog

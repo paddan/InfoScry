@@ -79,8 +79,9 @@ fun Route.entityReviewRoutes(context: AppContext) {
     post("/entities/proposals/accept-name") {
         call.handle {
             val request = call.receiveJson<AcceptNameRequest>()
-            val type = runCatching { EntityType.valueOf(request.type) }.getOrElse { throw BadRequestException("unknown type") }
             val id = call.collectionId()
+            val type = runCatching { EntityType.valueOf(request.type) }.getOrNull()
+                ?.takeIf { context.entityStore.knowsType(id, it) } ?: throw BadRequestException("unknown type")
             val merged = reviewing(id) { context.entityReviewService.acceptAllForName(id, type, request.matchKey) }
             call.respondJson(HttpStatusCode.OK, AcceptNameResponse(merged))
         }

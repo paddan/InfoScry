@@ -3,14 +3,19 @@ package infoscry.storage
 import infoscry.domain.CollectionId
 import infoscry.domain.ContentUnitId
 import infoscry.domain.DocumentId
+import infoscry.entity.EntityType
 import infoscry.entity.ClaimTime
 import infoscry.entity.ValidMention
 import infoscry.entity.ValidatedAnswer
+import infoscry.entity.OntologyType
+import infoscry.entity.validateOntology
+import infoscry.entity.canonicalOntology
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.util.UUID
+import kotlinx.serialization.json.Json
 
 /** The unit text an extraction read: its collection, document, unit, text hash and schema version. */
 data class UnitKey(
@@ -18,10 +23,10 @@ data class UnitKey(
     val documentId: DocumentId,
     val unitId: ContentUnitId,
     val textSha256: String,
-    val schemaVersion: Int,
+    val schemaVersion: String,
 )
 
-data class StoredExtraction(val outcome: String, val failureCount: Int, val answerJson: String?, val profileId: String?)
+data class StoredExtraction(val outcome: String, val failureCount: Int, val answerJson: String?, val profileId: String?, val ontology: List<OntologyType>)
 
 data class CommitResult(val mentions: Int, val relations: Int, val proposals: Int)
 
@@ -30,6 +35,8 @@ data class EntityFollowup(val profileId: String, val approvedUnits: Int)
 
 /** The collection's entity settings and the collection version they were read at. */
 data class EntitySettings(val defaultProfileId: String?, val version: Long)
+
+data class EntityOntologySettings(val version: Long, val types: List<OntologyType>)
 
 /**
  * The extracted claims of a collection: raw answers per unit text, mentions, relations, entities and identity
@@ -44,20 +51,52 @@ class EntityStore(private val database: Database) {
 
     fun extraction(key: UnitKey): StoredExtraction? = database.read { connection ->
         connection.prepareStatement(
-            "SELECT outcome, failure_count, answer_json, profile_id FROM entity_extractions " +
+            "SELECT outcome, failure_count, answer_json, profile_id, ontology FROM entity_extractions " +
                 "WHERE unit_id = ? AND text_sha256 = ? AND schema_version = ?",
         ).use { statement ->
             statement.bindKey(key)
             statement.executeQuery().use { rows ->
-                if (rows.next()) StoredExtraction(rows.getString(1), rows.getInt(2), rows.getString(3), rows.getString(4)) else null
+                if (rows.next()) StoredExtraction(rows.getString(1), rows.getInt(2), rows.getString(3), rows.getString(4), Json.decodeFromString(rows.getString(5))) else null
             }
         }
     }
 
+    /** The last successful reading of exactly this text, including readings made before an ontology edit. */
+    fun lastDoneVersion(key: UnitKey): String? = database.read { connection ->
+        connection.prepareStatement(
+            "SELECT schema_version FROM entity_extractions WHERE unit_id = ? AND text_sha256 = ? AND outcome = 'DONE' " +
+                "ORDER BY updated_at DESC, schema_version LIMIT 1",
+        ).use { statement ->
+            statement.setString(1, key.unitId.value)
+            statement.setString(2, key.textSha256)
+            statement.executeQuery().use { rows -> if (rows.next()) rows.getString(1) else null }
+        }
+    }
+
+    fun attemptedUnits(jobId: String): Map<String, Boolean> = database.read { connection ->
+        connection.prepareStatement("SELECT unit_id, succeeded FROM entity_job_units WHERE job_id = ?").use { statement ->
+            statement.setString(1, jobId)
+            statement.executeQuery().use { rows -> buildMap { while (rows.next()) put(rows.getString(1), rows.getBoolean(2)) } }
+        }
+    }
+
+    private fun recordAttempt(connection: Connection, key: UnitKey, jobId: String?, succeeded: Boolean) {
+        if (jobId == null) return
+        connection.prepareStatement(
+            "INSERT INTO entity_job_units (job_id, unit_id, succeeded) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        ).use { statement ->
+            statement.setString(1, jobId)
+            statement.setString(2, key.unitId.value)
+            statement.setBoolean(3, succeeded)
+            statement.executeUpdate()
+        }
+    }
+
     /** Records one failed attempt at [key]; a `DONE` extraction of the same text is never overwritten. */
-    fun recordFailure(key: UnitKey, profileId: String, model: String, code: String) {
+    fun recordFailure(key: UnitKey, profileId: String, model: String, code: String, jobId: String? = null) {
         database.transaction { connection ->
             val now = Instants.now()
+            recordAttempt(connection, key, jobId, succeeded = false)
             connection.prepareStatement(
                 "INSERT INTO entity_extractions (collection_id, document_id, unit_id, text_sha256, schema_version, profile_id, " +
                     "model, outcome, error_code, answer_json, failure_count, created_at, updated_at) " +
@@ -71,7 +110,7 @@ class EntityStore(private val database: Database) {
                 statement.setString(2, key.documentId.value)
                 statement.setString(3, key.unitId.value)
                 statement.setString(4, key.textSha256)
-                statement.setInt(5, key.schemaVersion)
+                statement.setString(5, key.schemaVersion)
                 statement.setString(6, profileId)
                 statement.setString(7, model)
                 statement.setString(8, code)
@@ -83,10 +122,19 @@ class EntityStore(private val database: Database) {
     }
 
     /** Stores [answer] as the claims of [key]'s unit text, in one transaction; repeating it changes nothing. */
-    fun commitUnit(key: UnitKey, profileId: String, model: String, answerJson: String, answer: ValidatedAnswer): CommitResult =
+    fun commitUnit(
+        key: UnitKey,
+        profileId: String,
+        model: String,
+        answerJson: String,
+        answer: ValidatedAnswer,
+        ontology: List<OntologyType> = emptyList(),
+        jobId: String? = null,
+    ): CommitResult =
         database.transaction { connection ->
             val now = Instants.now()
-            upsertDone(connection, key, profileId, model, answerJson, now)
+            recordAttempt(connection, key, jobId, succeeded = true)
+            upsertDone(connection, key, profileId, model, answerJson, ontology, now)
             val answerSha = sha256(answerJson)
             val mentionIds = answer.mentions.associate { it.position to claimId(key, answerSha, "m", it.position) }
             val relationIds = answer.relations.map { claimId(key, answerSha, "r", it.position) }
@@ -183,6 +231,62 @@ class EntityStore(private val database: Database) {
         }
     }
 
+    /** Filters can still name a type after its definition is removed if the collection retains its entities. */
+    fun knowsType(collectionId: CollectionId, type: EntityType): Boolean =
+        type in EntityType.core || database.read { connection ->
+            connection.prepareStatement(
+                "SELECT EXISTS (SELECT 1 FROM entities WHERE collection_id = ? AND type = ?) OR " +
+                    "EXISTS (SELECT 1 FROM collections c, jsonb_array_elements(c.ontology_json) t WHERE c.id = ? AND t->>'name' = ?)",
+            ).use { statement ->
+                statement.setString(1, collectionId.value)
+                statement.setString(2, type.name)
+                statement.setString(3, collectionId.value)
+                statement.setString(4, type.name)
+                statement.executeQuery().use { rows -> rows.next(); rows.getBoolean(1) }
+            }
+        }
+
+    /** Collection extraction vocabulary and shared settings version. */
+    fun ontology(collectionId: CollectionId): EntityOntologySettings = database.read { connection ->
+        connection.prepareStatement("SELECT ontology_json, version FROM collections WHERE id = ?").use { statement ->
+            statement.setString(1, collectionId.value)
+            statement.executeQuery().use { rows ->
+                if (!rows.next()) throw NoSuchElementException("no collection with id ${collectionId.value}")
+                EntityOntologySettings(rows.getLong("version"), Json.decodeFromString(rows.getString("ontology_json")))
+            }
+        }
+    }
+
+    /** Saves the complete vocabulary against the collection's shared optimistic version. */
+    fun setOntology(collectionId: CollectionId, types: List<OntologyType>, expectedVersion: Long): EntityOntologySettings {
+        validateOntology(types)
+        val canonical = canonicalOntology(types)
+        return database.transaction { connection ->
+            val current = connection.prepareStatement(
+                "SELECT ontology_json, version FROM collections WHERE id = ? FOR UPDATE",
+            ).use { statement ->
+                statement.setString(1, collectionId.value)
+                statement.executeQuery().use { rows ->
+                    if (!rows.next()) throw NoSuchElementException("no collection with id ${collectionId.value}")
+                    EntityOntologySettings(rows.getLong(2), Json.decodeFromString(rows.getString(1)))
+                }
+            }
+            if (current.types == canonical) return@transaction current
+            infoscry.domain.requireVersion(expectedVersion, current.version, null)
+            connection.prepareStatement("UPDATE collections SET ontology_json = ?::jsonb, updated_at = ? WHERE id = ?").use { statement ->
+                statement.setString(1, Json.encodeToString(canonical))
+                statement.setString(2, Instants.now())
+                statement.setString(3, collectionId.value)
+                statement.executeUpdate()
+            }
+            val version = connection.prepareStatement("SELECT version FROM collections WHERE id = ?").use { statement ->
+                statement.setString(1, collectionId.value)
+                statement.executeQuery().use { rows -> check(rows.next()); rows.getLong(1) }
+            }
+            EntityOntologySettings(version, canonical)
+        }
+    }
+
     /** The collection's default extraction profile and the collection version it was read at. */
     fun settings(collectionId: CollectionId): EntitySettings = database.read { connection -> readSettings(connection, collectionId, forUpdate = false) }
 
@@ -217,25 +321,26 @@ class EntityStore(private val database: Database) {
 
     // ---- writing ----
 
-    private fun upsertDone(connection: Connection, key: UnitKey, profileId: String, model: String, answerJson: String, now: String) {
+    private fun upsertDone(connection: Connection, key: UnitKey, profileId: String, model: String, answerJson: String, ontology: List<OntologyType>, now: String) {
         connection.prepareStatement(
             "INSERT INTO entity_extractions (collection_id, document_id, unit_id, text_sha256, schema_version, profile_id, model, " +
-                "outcome, error_code, answer_json, failure_count, created_at, updated_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'DONE', NULL, ?, 0, ?, ?) " +
+                "outcome, error_code, answer_json, failure_count, created_at, updated_at, ontology) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'DONE', NULL, ?, 0, ?, ?, ?::jsonb) " +
                 "ON CONFLICT (unit_id, text_sha256, schema_version) DO UPDATE SET outcome = 'DONE', error_code = NULL, " +
-                "answer_json = EXCLUDED.answer_json, profile_id = EXCLUDED.profile_id, model = EXCLUDED.model, " +
+                "ontology = EXCLUDED.ontology, answer_json = EXCLUDED.answer_json, profile_id = EXCLUDED.profile_id, model = EXCLUDED.model, " +
                 "updated_at = EXCLUDED.updated_at",
         ).use { statement ->
             statement.setString(1, key.collectionId.value)
             statement.setString(2, key.documentId.value)
             statement.setString(3, key.unitId.value)
             statement.setString(4, key.textSha256)
-            statement.setInt(5, key.schemaVersion)
+            statement.setString(5, key.schemaVersion)
             statement.setString(6, profileId)
             statement.setString(7, model)
             statement.setString(8, answerJson)
             statement.setString(9, now)
             statement.setString(10, now)
+            statement.setString(11, Json.encodeToString(ontology))
             statement.executeUpdate()
         }
     }
@@ -246,7 +351,7 @@ class EntityStore(private val database: Database) {
      * the same text stay as they are. An unreviewed mention a remaining relation still points at is outdated
      * rather than deleted, so the relation keeps both ends. Returns the entities that lost mentions.
      */
-    private fun retire(connection: Connection, unitId: ContentUnitId, keep: Pair<String, Int>?, keepIds: Set<String>): Set<String> {
+    private fun retire(connection: Connection, unitId: ContentUnitId, keep: Pair<String, String>?, keepIds: Set<String>): Set<String> {
         val otherText = if (keep == null) "TRUE" else "NOT (text_sha256 = ? AND schema_version = ?)"
         val kept = connection.createArrayOf("text", keepIds.toTypedArray())
         fun PreparedStatement.bindUnit(withText: Boolean, withIds: Boolean): PreparedStatement {
@@ -254,7 +359,7 @@ class EntityStore(private val database: Database) {
             setString(index++, unitId.value)
             if (withText && keep != null) {
                 setString(index++, keep.first)
-                setInt(index++, keep.second)
+                setString(index++, keep.second)
             }
             if (withIds) setArray(index, kept)
             return this
@@ -343,15 +448,15 @@ class EntityStore(private val database: Database) {
         connection.prepareStatement(
             "INSERT INTO entity_mentions (id, collection_id, document_id, unit_id, text_sha256, schema_version, position, type, name, " +
                 "match_key, redacted, description, excerpt, time_text, date_from, date_to, precision, clock_from, clock_to, " +
-                "place_mention_id, entity_id, status, created_at, updated_at) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNREVIEWED', ?, ?) ON CONFLICT (id) DO NOTHING",
+                "place_mention_id, entity_id, status, created_at, updated_at, properties) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNREVIEWED', ?, ?, ?::jsonb) ON CONFLICT (id) DO NOTHING",
         ).use { statement ->
             statement.setString(1, id)
             statement.setString(2, key.collectionId.value)
             statement.setString(3, key.documentId.value)
             statement.setString(4, key.unitId.value)
             statement.setString(5, key.textSha256)
-            statement.setInt(6, key.schemaVersion)
+            statement.setString(6, key.schemaVersion)
             statement.setInt(7, mention.position)
             statement.setString(8, mention.type.name)
             statement.setString(9, mention.name)
@@ -364,6 +469,7 @@ class EntityStore(private val database: Database) {
             statement.setString(21, entityId)
             statement.setString(22, now)
             statement.setString(23, now)
+            statement.setString(24, Json.encodeToString(mention.propertyValues))
             statement.executeUpdate()
         }
     }
@@ -391,7 +497,7 @@ class EntityStore(private val database: Database) {
             statement.setString(3, key.documentId.value)
             statement.setString(4, key.unitId.value)
             statement.setString(5, key.textSha256)
-            statement.setInt(6, key.schemaVersion)
+            statement.setString(6, key.schemaVersion)
             statement.setInt(7, position)
             statement.setString(8, subject)
             statement.setString(9, obj)
@@ -479,7 +585,7 @@ class EntityStore(private val database: Database) {
     private fun PreparedStatement.bindKey(key: UnitKey) {
         setString(1, key.unitId.value)
         setString(2, key.textSha256)
-        setInt(3, key.schemaVersion)
+        setString(3, key.schemaVersion)
     }
 
     /** Binds a time's six columns from [first]: text, date from, date to, precision, clock from, clock to. */

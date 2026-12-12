@@ -66,7 +66,7 @@ class EntityReviewStore(private val database: Database) {
             when (decision) {
                 ClaimDecision.Confirm -> setStatus(connection, "entity_mentions", id, ClaimStatus.CONFIRMED, now)
                 ClaimDecision.Reject -> setStatus(connection, "entity_mentions", id, ClaimStatus.REJECTED, now)
-                is ClaimDecision.Correct -> correctMention(connection, row, decision.fields, now)
+                is ClaimDecision.Correct -> correctMention(connection, collectionId, row, decision.fields, now)
             }
             checkNotNull(mention(connection, collectionId, id, forUpdate = false))
         }
@@ -365,12 +365,14 @@ class EntityReviewStore(private val database: Database) {
         val prior = if (row.originalJson != null) ClaimStatus.CORRECTED else ClaimStatus.CONFIRMED
         val now = Instants.now()
         val match = connection.prepareStatement(
-            "SELECT id, excerpt FROM entity_mentions WHERE unit_id = ? AND status = 'UNREVIEWED' AND type = ? AND match_key IS NOT DISTINCT FROM ? AND id <> ?",
+            "SELECT id, excerpt FROM entity_mentions WHERE unit_id = ? AND status = 'UNREVIEWED' AND type = ? AND match_key IS NOT DISTINCT FROM ? " +
+                "AND id <> ? AND properties = (SELECT properties FROM entity_mentions WHERE id = ?)",
         ).use { statement ->
             statement.setString(1, row.unitId)
             statement.setString(2, row.type.name)
             statement.setString(3, row.matchKey)
             statement.setString(4, row.id)
+            statement.setString(5, row.id)
             statement.executeQuery().use { rows ->
                 var found: String? = null
                 while (found == null && rows.next()) {
@@ -493,13 +495,23 @@ class EntityReviewStore(private val database: Database) {
     private fun setStatus(connection: Connection, table: String, id: String, status: ClaimStatus, now: String) =
         update(connection, "UPDATE $table SET status = ?, reviewed_at = ?, updated_at = ? WHERE id = ?", status.name, now, now, id)
 
-    private fun correctMention(connection: Connection, row: MentionView, fields: Map<String, kotlinx.serialization.json.JsonElement>, now: String) {
+    private fun correctMention(connection: Connection, collectionId: CollectionId, row: MentionView, fields: Map<String, kotlinx.serialization.json.JsonElement>, now: String) {
         fun text(name: String, current: String?): String? =
             if (name in fields) fields[name]?.jsonPrimitive?.contentOrNull?.let(GlossaryRules::clean)?.takeIf(String::isNotEmpty) else current
         val name = text("name", row.name) ?: throw InvalidEntityReviewException("a mention needs a name")
         if (name.length > ExtractionValidator.MAX_NAME) throw InvalidEntityReviewException("a name has at most 200 characters")
         val type = text("type", row.type.name)?.let { runCatching { EntityType.valueOf(it) }.getOrNull() }
             ?: throw InvalidEntityReviewException("unknown type")
+        if (type != row.type && type !in EntityType.core) {
+            val configured = connection.prepareStatement(
+                "SELECT EXISTS (SELECT 1 FROM collections c, jsonb_array_elements(c.ontology_json) t WHERE c.id = ? AND t->>'name' = ?)",
+            ).use { statement ->
+                statement.setString(1, collectionId.value)
+                statement.setString(2, type.name)
+                statement.executeQuery().use { rows -> rows.next(); rows.getBoolean(1) }
+            }
+            if (!configured) throw InvalidEntityReviewException("unknown type")
+        }
         val original = buildJsonObject {
             put("name", JsonPrimitive(row.name))
             put("type", JsonPrimitive(row.type.name))

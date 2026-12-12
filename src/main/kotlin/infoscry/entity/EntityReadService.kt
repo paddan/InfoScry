@@ -44,6 +44,7 @@ data class EntityLine(
     val dateFrom: String? = null,
     val dateTo: String? = null,
     val clockFrom: String? = null,
+    val properties: List<ValidPropertyValue> = emptyList(),
 )
 
 @Serializable

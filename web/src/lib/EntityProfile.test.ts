@@ -26,7 +26,10 @@ const profile: api.EntityProfile = {
   mentions: [{
     documentId: 'd1',
     documentTitle: 'Interview 12',
-    lines: [line({ kind: 'MENTION', claimId: 'm1', excerpt: 'Anna Berg said', textChanged: true, revisionId: 'r9', status: 'CONFIRMED' })],
+    lines: [
+      line({ kind: 'MENTION', claimId: 'm1', excerpt: 'Anna Berg said', textChanged: true, revisionId: 'r9', status: 'CONFIRMED', properties: [{ name: 'age', kind: 'NUMBER', unit: 'years', value: '30' }, { name: 'note', kind: 'TEXT', value: 'first' }] }),
+      line({ kind: 'MENTION', claimId: 'm2', documentTitle: 'Letter 13', excerpt: 'Anna lived in Bergen', properties: [{ name: 'age', kind: 'NUMBER', unit: 'years', value: '40' }, { name: 'note', kind: 'TEXT', value: 'second' }] }),
+    ],
   }],
 };
 
@@ -50,7 +53,17 @@ describe('EntityProfile', () => {
     expect(items[1]).toContain('date unknown');
     expect(timeline.querySelectorAll('[aria-label="reviewed"]').length).toBe(1);
     expect(timeline.querySelectorAll('[aria-label="unreviewed"]').length).toBe(1);
-    expect(screen.getByText('text changed since extraction')).toBeTruthy();
+    expect(screen.getAllByText('text changed since extraction').length).toBeGreaterThan(0);
+  });
+
+  it('compares property values from visible mention lines and links each supporting source', async () => {
+    open();
+    expect(await screen.findByLabelText('Values to compare')).toBeTruthy();
+    expect(screen.getAllByText(/age \(NUMBER, years\)/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('30').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('40').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/note \(TEXT/)).toBeNull();
+    expect(screen.getAllByRole('button', { name: /Interview 12, p\. 3/ }).length).toBeGreaterThan(0);
   });
 
   it('reviewed only hides unreviewed lines', async () => {
@@ -60,10 +73,16 @@ describe('EntityProfile', () => {
     await waitFor(() => expect(vi.mocked(api.getEntity)).toHaveBeenLastCalledWith('c1', 'e1', true));
   });
 
+  it('shows a readable fallback name for custom entity types', async () => {
+    vi.mocked(api.getEntity).mockResolvedValueOnce({ ...profile, type: 'ARTIFACT' });
+    open();
+    expect(await screen.findByText('· Artifact')).toBeTruthy();
+  });
+
   it('opens a line at its source and revision', async () => {
     const onOpenLine = vi.fn();
     open({ onOpenLine });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Interview 12, p. 3 (earlier text)' }));
+    await fireEvent.click((await screen.findAllByRole('button', { name: 'Interview 12, p. 3 (earlier text)' })).at(-1)!);
     expect(onOpenLine).toHaveBeenCalledWith(expect.objectContaining({ claimId: 'm1', revisionId: 'r9' }));
   });
 
@@ -76,7 +95,7 @@ describe('EntityProfile', () => {
 
   it('confirm sends the row version', async () => {
     open();
-    await fireEvent.click((await screen.findAllByRole('button', { name: /^Confirm/ }))[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Confirm: met Per Ek' }));
     await waitFor(() =>
       expect(vi.mocked(api.reviewClaim)).toHaveBeenCalledWith('c1', expect.objectContaining({ claimId: 'r2', version: 1 }), 'confirm', undefined),
     );
@@ -85,7 +104,7 @@ describe('EntityProfile', () => {
   it('edit conflict reloads the row', async () => {
     vi.mocked(api.reviewClaim).mockRejectedValueOnce(new ApiError('EDIT_CONFLICT', 'Per changed this in the meantime', 409));
     open();
-    await fireEvent.click((await screen.findAllByRole('button', { name: /^Reject/ }))[0]);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Reject: met Per Ek' }));
     expect(await screen.findByText('Someone changed this; showing the current version.')).toBeTruthy();
     expect(vi.mocked(api.getEntity)).toHaveBeenCalledTimes(2);
   });

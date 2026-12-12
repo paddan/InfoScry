@@ -1,6 +1,6 @@
 # People, places and events
 
-Status: approved by the owner on 2026-12-06; implemented 2026-12-06 (core types; phase 2 open). Builder's calls are
+Status: approved by the owner on 2026-12-06; core types implemented 2026-12-06. Phase 2 is documented in the [collection ontology design](2026-12-11-collection-ontology-design.md). Builder's calls are
 recorded in the [technical reference](../technical-reference.md#people-places-and-events).
 
 ## Goal

@@ -10,6 +10,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import kotlinx.serialization.Serializable
+import infoscry.entity.OntologyType
 
 @Serializable
 data class EntityRunWire(
@@ -32,6 +33,7 @@ data class EntityCensusWire(
     val skipped: Map<String, Int>,
     val estimatedCostUsd: Double? = null,
     val job: JobApiView? = null,
+    val earlierDefinitions: Int = 0,
 )
 
 @Serializable
@@ -47,6 +49,12 @@ data class EntitySettingsWire(val defaultProfileId: String?, val version: Long)
 
 @Serializable
 data class UpdateEntitySettingsRequest(val defaultProfileId: String? = null, val version: Long? = null)
+
+@Serializable
+data class EntityOntologyWire(val version: Long, val types: List<OntologyType>)
+
+@Serializable
+data class UpdateEntityOntologyRequest(val version: Long, val types: List<OntologyType>)
 
 /** People, places and events extraction approved in an import or rescan start dialog. */
 @Serializable
@@ -88,6 +96,30 @@ internal fun EntityRun.toWire() = EntityRunWire(jobId, total, done, active, canc
 
 /** Extracting people, places and events from a collection; mounted under `/api/collections/{id}`. */
 fun Route.entityExtractionRoutes(context: AppContext) {
+    get("/entities/ontology") {
+        call.handle {
+            val settings = context.entityStore.ontology(call.collectionId())
+            call.respondJson(HttpStatusCode.OK, EntityOntologyWire(settings.version, settings.types))
+        }
+    }
+
+    put("/entities/ontology") {
+        call.handle {
+            val request = call.receiveJson<UpdateEntityOntologyRequest>()
+            val collectionId = call.collectionId()
+            context.collectionService.requireActive(collectionId)
+            val settings = try {
+                context.mutations.withMutation {
+                    context.entityStore.setOntology(collectionId, request.types, request.version)
+                }
+            } catch (invalid: IllegalArgumentException) {
+                // The message names only the editor's own type and property names, never document text.
+                throw BadRequestException(invalid.message ?: "The type definitions are invalid.")
+            }
+            call.respondJson(HttpStatusCode.OK, EntityOntologyWire(settings.version, settings.types))
+        }
+    }
+
     get("/entities/settings") {
         call.handle {
             val settings = context.entityStore.settings(call.collectionId())
@@ -116,7 +148,7 @@ fun Route.entityExtractionRoutes(context: AppContext) {
             val census = context.entityExtractionService.census(collectionId, profileId, again)
             call.respondJson(
                 HttpStatusCode.OK,
-                EntityCensusWire(census.toRead, census.current, census.skipped, census.estimatedCostUsd, census.job?.toApiView(context)),
+                EntityCensusWire(census.toRead, census.current, census.skipped, census.estimatedCostUsd, census.job?.toApiView(context), census.earlierDefinitions),
             )
         }
     }

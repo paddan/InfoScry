@@ -1648,7 +1648,10 @@ export async function startImageRescan(
 
 // ---- people, places and events ----
 
-export type EntityType = 'PERSON' | 'ORGANIZATION' | 'PLACE' | 'EVENT';
+export type EntityType = string;
+export type OntologyProperty = { name: string; kind: 'TEXT' | 'NUMBER' | 'DATE' | 'CHOICE'; unit?: string; options?: string[] };
+export type OntologyType = { name: string; description: string; properties: OntologyProperty[] };
+export type EntityOntology = { version: number; types: OntologyType[] };
 export type ClaimStatus = 'UNREVIEWED' | 'CONFIRMED' | 'CORRECTED' | 'REJECTED' | 'OUTDATED';
 
 export type EntityListRow = { id: string; type: EntityType; displayName: string; mentions: number; documents: number; toReview: number };
@@ -1675,6 +1678,7 @@ export type EntityLine = {
   dateFrom?: string | null;
   dateTo?: string | null;
   clockFrom?: string | null;
+  properties?: { name: string; kind: string; unit?: string | null; value: string }[];
 };
 
 export type EntityConnection = { entityId: string; name: string; labels: string[]; sources: number };
@@ -1726,6 +1730,8 @@ export type EntityCensus = {
   skipped: Record<string, number>;
   estimatedCostUsd?: number | null;
   job: JobApiView | null;
+  /** Current units whose reading used earlier type definitions; only Extract again applies the current ones. */
+  earlierDefinitions?: number;
 };
 
 export type EntitySettings = { defaultProfileId: string | null; version: number };
@@ -1736,6 +1742,14 @@ export type EntityChoice = { profileId: string; approvedUnits: number };
 export type ClaimDecision = 'confirm' | 'reject' | 'correct';
 
 const entitiesPath = (collectionId: string): string => `/api/collections/${encodeURIComponent(collectionId)}/entities`;
+
+export async function getEntityOntology(collectionId: string): Promise<EntityOntology> {
+  return (await readJson(await fetch(`${entitiesPath(collectionId)}/ontology`))) as EntityOntology;
+}
+
+export async function putEntityOntology(collectionId: string, ontology: EntityOntology): Promise<EntityOntology> {
+  return (await mutate(`${entitiesPath(collectionId)}/ontology`, 'PUT', ontology)) as EntityOntology;
+}
 
 export async function listEntities(
   collectionId: string,

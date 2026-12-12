@@ -6,6 +6,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeParseException
 import java.util.Locale
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
@@ -28,7 +29,11 @@ data class ValidMention(
     val excerpt: String,
     val time: ClaimTime?,
     val placePosition: Int?,
+    val propertyValues: List<ValidPropertyValue> = emptyList(),
 )
+
+@Serializable
+data class ValidPropertyValue(val name: String, val kind: String, val unit: String?, val value: String)
 
 data class ValidRelation(
     val position: Int,
@@ -60,6 +65,7 @@ object ExtractionValidator {
 
     private val JSON = Json { ignoreUnknownKeys = true }
     private val WHITESPACE = Regex("\\s+")
+    private val NUMBER_TOKEN = Regex("(?<![\\p{L}\\p{N}.,])[+-]?(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)(?:[eE][+-]?[0-9]+)?(?![\\p{L}\\p{N}.,])")
     private val FENCE = Regex("^```[a-zA-Z]*\\s*|\\s*```$")
 
     fun parse(json: String): ExtractionAnswer {
@@ -73,12 +79,13 @@ object ExtractionValidator {
         }
     }
 
-    fun validate(answer: ExtractionAnswer, unitText: String): ValidatedAnswer {
-        val text = normalize(unitText)
+    fun validate(answer: ExtractionAnswer, unitText: String, types: List<OntologyType> = emptyList()): ValidatedAnswer {
+        val source = normalizeSpacing(unitText)
+        val text = source.lowercase(Locale.ROOT)
         var dropped = 0
         val kept = linkedMapOf<Int, ValidMention>()
         answer.mentions.forEachIndexed { position, mention ->
-            val valid = if (kept.size < MAX_MENTIONS) mentionOf(position, mention, text) else null
+            val valid = if (kept.size < MAX_MENTIONS) mentionOf(position, mention, text, source, types) else null
             if (valid == null) dropped++ else kept[position] = valid
         }
         val mentions = kept.values.map { mention ->
@@ -93,8 +100,9 @@ object ExtractionValidator {
         return ValidatedAnswer(mentions, relations, dropped)
     }
 
-    private fun mentionOf(position: Int, mention: AnswerMention, text: String): ValidMention? {
+    private fun mentionOf(position: Int, mention: AnswerMention, text: String, source: String, types: List<OntologyType>): ValidMention? {
         val type = runCatching { EntityType.valueOf(mention.type.trim().uppercase(Locale.ROOT)) }.getOrNull() ?: return null
+        if (type !in EntityType.core && types.none { it.name == type.name }) return null
         val name = GlossaryRules.clean(mention.name)
         val excerpt = GlossaryRules.clean(mention.excerpt)
         if (name.isEmpty() || name.length > MAX_NAME || excerpt.isEmpty() || excerpt.length > MAX_EXCERPT) return null
@@ -103,8 +111,47 @@ object ExtractionValidator {
         val key = if (redacted) null else GlossaryRules.key(name).takeIf(String::isNotEmpty) ?: return null
         val time = mention.time?.let { timeOf(it) ?: return null }
         val description = mention.description?.let(GlossaryRules::clean)?.takeIf(String::isNotEmpty)?.take(MAX_DESCRIPTION)
-        return ValidMention(position, type, name, key, redacted, description, excerpt, time, mention.place)
+        val definitions = types.firstOrNull { it.name == type.name }?.properties.orEmpty().associateBy { it.name }
+        val values = if (mention.properties.isEmpty() || !source.contains(normalizeSpacing(excerpt))) emptyList() else {
+            mention.properties.mapNotNull { (propertyName, raw) ->
+                val definition = definitions[propertyName] ?: return@mapNotNull null
+                val value = GlossaryRules.clean(raw)
+                if (value.isEmpty() || !validPropertyValue(definition, value, excerpt)) return@mapNotNull null
+                ValidPropertyValue(definition.name, definition.kind, definition.unit, canonicalValue(definition, value))
+            }.sortedBy { it.name }
+        }
+        return ValidMention(position, type, name, key, redacted, description, excerpt, time, mention.place, values)
     }
+
+    private fun validPropertyValue(property: OntologyProperty, value: String, excerpt: String): Boolean {
+        val normalizedExcerpt = normalize(excerpt)
+        return when (property.kind) {
+            "TEXT" -> containsWholeValue(normalizedExcerpt, normalize(value))
+            "NUMBER" -> {
+                val requiredUnit = property.unit ?: return false
+                val excerptWithCase = normalizeSpacing(excerpt)
+                val expected = value.toBigDecimalOrNull() ?: return false
+                NUMBER_TOKEN.findAll(excerptWithCase).any { match ->
+                    val tokenNumber = match.value.replace(',', '.').toBigDecimalOrNull() ?: return@any false
+                    if (tokenNumber.compareTo(expected) != 0) return@any false
+                    val suffix = excerptWithCase.substring(match.range.last + 1).trimStart()
+                    suffix.startsWith(requiredUnit) && (suffix.length == requiredUnit.length || !suffix[requiredUnit.length].isLetterOrDigit() && suffix[requiredUnit.length] != '/')
+                }
+            }
+            "DATE" -> runCatching { LocalDate.parse(value) }.isSuccess && containsWholeValue(normalizedExcerpt, normalize(value))
+            "CHOICE" -> value in property.options && containsWholeValue(normalizedExcerpt, normalize(value))
+            else -> false
+        }
+    }
+
+    private fun containsWholeValue(text: String, value: String): Boolean {
+        if (value.isEmpty()) return false
+        val pattern = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(value)}(?![\\p{L}\\p{N}])")
+        return pattern.containsMatchIn(text)
+    }
+
+    private fun canonicalValue(property: OntologyProperty, value: String): String =
+        if (property.kind == "NUMBER") value.toBigDecimal().stripTrailingZeros().toString() else value
 
     private fun relationOf(position: Int, relation: AnswerRelation, text: String, mentions: Set<Int>): ValidRelation? {
         if (relation.subject == relation.obj || relation.subject !in mentions || relation.obj !in mentions) return null
@@ -138,5 +185,8 @@ object ExtractionValidator {
 
     /** Composed, lower-cased, whitespace collapsed: how excerpts and names are compared with the text. */
     fun normalize(text: String): String =
-        Normalizer.normalize(text, Normalizer.Form.NFC).lowercase(Locale.ROOT).replace(WHITESPACE, " ").trim()
+        normalizeSpacing(text).lowercase(Locale.ROOT)
+
+    private fun normalizeSpacing(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFC).replace(WHITESPACE, " ").trim()
 }

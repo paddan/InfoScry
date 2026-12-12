@@ -8,7 +8,7 @@ vi.mock('./api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./api')>()),
   listReadingMethods: vi.fn(), previewImport: vi.fn(), startImport: vi.fn(),
   previewRescan: vi.fn(), startRescan: vi.fn(),
-  listLlmProfiles: vi.fn(), getEntitySettings: vi.fn(),
+  listLlmProfiles: vi.fn(), getEntitySettings: vi.fn(), getEntityOntology: vi.fn(),
 }));
 
 const methods: ReadingMethodList = { default: 'surya', methods: [
@@ -41,6 +41,25 @@ describe('StartReadingDialog', () => {
     vi.mocked(api.startRescan).mockResolvedValue({ operationId: 'op-1' } as api.RescanStarted);
     vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [], defaults: {} } as unknown as api.LlmProfiles);
     vi.mocked(api.getEntitySettings).mockResolvedValue({ defaultProfileId: null, version: 1 });
+    vi.mocked(api.getEntityOntology).mockResolvedValue({ version: 1, types: [] });
+  });
+
+  it('names the collection types the import extracts', async () => {
+    vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Local', enabled: true }], defaults: {} } as unknown as api.LlmProfiles);
+    vi.mocked(api.getEntitySettings).mockResolvedValue({ defaultProfileId: 'p1', version: 1 });
+    vi.mocked(api.getEntityOntology).mockResolvedValue({ version: 1, types: [{ name: 'VEHICLE', description: 'Cars', properties: [] }] });
+    render(StartReadingDialog, { collectionId: 'c', request: { kind: 'import', uploads: ['u1'], include: [], exclude: [] }, onstarted: vi.fn(), oncancel: vi.fn() });
+    expect(await screen.findByText('Types read: people, organizations, places, events and vehicle.')).toBeTruthy();
+    expect(screen.queryByText(/define them under People & places/)).toBeNull();
+  });
+
+  it('suggests defining collection types when only the built-in ones exist', async () => {
+    vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Local', enabled: true }], defaults: {} } as unknown as api.LlmProfiles);
+    render(StartReadingDialog, { collectionId: 'c', request: { kind: 'import', uploads: ['u1'], include: [], exclude: [] }, onstarted: vi.fn(), oncancel: vi.fn() });
+    const entities = await screen.findByLabelText('Extract people, places and events with') as HTMLSelectElement;
+    expect(screen.queryByText(/define them under People & places/)).toBeNull();
+    await fireEvent.change(entities, { target: { value: 'p1' } });
+    expect(await screen.findByText(/Only the built-in types are read\. To also capture types of your own, such as vehicles, define them under People & places before you start\./)).toBeTruthy();
   });
 
   it('import dialog sends the entity choice', async () => {

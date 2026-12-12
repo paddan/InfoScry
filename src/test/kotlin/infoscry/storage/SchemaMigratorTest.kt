@@ -50,7 +50,7 @@ class SchemaMigratorTest {
             SchemaMigrator(database).migrate()
 
             assertEquals(SchemaMigrator.SUPPORTED_VERSION, database.schemaVersion())
-            assertEquals(7, SchemaMigrator.SUPPORTED_VERSION)
+            assertEquals(9, SchemaMigrator.SUPPORTED_VERSION)
             assertEquals(SchemaMigrator.SUPPORTED_VERSION, count(database, "schema_version"), "one row per applied step")
         }
     }
@@ -575,11 +575,10 @@ class SchemaMigratorTest {
                 }
             }
 
-            SchemaMigrator(database).migrate()
-            SchemaMigrator(database).migrate()
+            SchemaMigrator(database).migrate(upTo = 7)
 
             assertEquals(7, database.schemaVersion())
-            assertEquals(7, SchemaMigrator.SUPPORTED_VERSION)
+            assertEquals(9, SchemaMigrator.SUPPORTED_VERSION)
             assertEquals(1, count(database, "collections"))
             for (table in listOf("entity_extractions", "entities", "entity_redirects", "entity_mentions", "entity_relations", "entity_identity_proposals")) {
                 assertEquals(0, count(database, table))
@@ -594,6 +593,79 @@ class SchemaMigratorTest {
                         "INSERT INTO jobs (id, collection_id, type, state, created_at, updated_at) " +
                             "VALUES ('e', 'c', 'ENTITY_EXTRACTION', 'QUEUED', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
                     )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `version seven populated entity claims and extraction survive ontology migrations`() {
+        newDatabase().use { database ->
+            SchemaMigrator(database).migrate(upTo = 7)
+            database.transaction { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeUpdate(
+                        "INSERT INTO collections (id, name, created_at, updated_at) VALUES " +
+                            "('c', 'C', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO documents (id, collection_id, sha256, media_type, original_filename, original_path, " +
+                            "size_bytes, status, created_at, updated_at) VALUES " +
+                            "('d', 'c', 'hash', 'text/plain', 'd.txt', '/d.txt', 1, 'COMPLETE', " +
+                            "'2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO entities (id, collection_id, type, display_name, created_at, updated_at) VALUES " +
+                            "('entity-old', 'c', 'PERSON', 'Anna', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO entity_mentions (id, collection_id, document_id, unit_id, text_sha256, schema_version, " +
+                            "position, type, name, match_key, redacted, excerpt, entity_id, status, reviewed_at, created_at, updated_at) VALUES " +
+                            "('mention-old', 'c', 'd', 'unit-old', '${"a".repeat(64)}', 1, 0, 'PERSON', 'Anna', 'anna', 0, " +
+                            "'Anna', 'entity-old', 'CONFIRMED', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                    statement.executeUpdate(
+                        "INSERT INTO entity_extractions (collection_id, document_id, unit_id, text_sha256, schema_version, profile_id, " +
+                            "model, outcome, answer_json, created_at, updated_at) VALUES " +
+                            "('c', 'd', 'unit-old', '${"a".repeat(64)}', 1, 'profile-old', 'model-old', 'DONE', '{\"claims\":1}', " +
+                            "'2026-12-06T00:00:00Z', '2026-12-06T00:00:00Z')",
+                    )
+                }
+            }
+
+            SchemaMigrator(database).migrate()
+            SchemaMigrator(database).migrate()
+
+            assertEquals(9, database.schemaVersion())
+            database.read { connection ->
+                connection.createStatement().use { statement ->
+                    statement.executeQuery(
+                        "SELECT id, entity_id, status, schema_version, properties FROM entity_mentions WHERE id = 'mention-old'",
+                    ).use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals("mention-old", rows.getString("id"))
+                        assertEquals("entity-old", rows.getString("entity_id"))
+                        assertEquals("CONFIRMED", rows.getString("status"))
+                        assertEquals("1", rows.getString("schema_version"))
+                        assertEquals("[]", rows.getString("properties"))
+                    }
+                    statement.executeQuery(
+                        "SELECT outcome, profile_id, model, answer_json, schema_version, ontology FROM entity_extractions " +
+                            "WHERE unit_id = 'unit-old' AND text_sha256 = '${"a".repeat(64)}' AND schema_version = '1'",
+                    ).use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals("DONE", rows.getString("outcome"))
+                        assertEquals("profile-old", rows.getString("profile_id"))
+                        assertEquals("model-old", rows.getString("model"))
+                        assertEquals("{\"claims\":1}", rows.getString("answer_json"))
+                        assertEquals("1", rows.getString("schema_version"))
+                        assertEquals("[]", rows.getString("ontology"))
+                        assertFalse(rows.next(), "the extraction's composite key remains stable")
+                    }
+                    statement.executeQuery("SELECT ontology_json FROM collections WHERE id = 'c'").use { rows ->
+                        assertTrue(rows.next())
+                        assertEquals("[]", rows.getString(1))
+                    }
                 }
             }
         }

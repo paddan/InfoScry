@@ -1,7 +1,8 @@
 <script lang="ts">
   import { isUncheckedImageProfile, methodOptionLabel } from './ocrRescan';
+  import { CORE_TYPES, typeLabel } from './ontology';
   import { onDestroy, onMount, tick } from 'svelte';
-  import { ApiError, getEntitySettings, listLlmProfiles, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type EntityChoice, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted } from './api';
+  import { ApiError, getEntityOntology, getEntitySettings, listLlmProfiles, listReadingMethods, previewImport, previewRescan, startImport, startRescan, type EntityChoice, type ImageExtraction, type ImportPreview, type ImportStarted, type ReadingMethodOption, type RescanPreview, type RescanSelection, type RescanStarted } from './api';
 
   export let collectionId: string;
   export let request:
@@ -43,6 +44,9 @@
   let entityProfiles: { id: string; name: string }[] = [];
   /** The chosen profile, or '' for None; the collection default pre-fills it. */
   let entityProfileId = '';
+  /** The collection's own types, named beside the choice; null until read or when they cannot be read. */
+  let collectionTypes: string[] | null = null;
+  $: entityTypeNames = collectionTypes === null ? [] : [...CORE_TYPES.map((type) => type.label.toLowerCase()), ...collectionTypes];
 
   // One unit per page to read, and at least one per file: the same count the reading approval states.
   $: entityUnits = Math.max(pageCount ?? 0, preview !== null && 'files' in preview ? preview.files.length : 1, 1);
@@ -54,6 +58,13 @@
       const [profiles, settings] = await Promise.all([listLlmProfiles(), getEntitySettings(collectionId)]);
       entityProfiles = profiles.profiles.filter((profile) => profile.enabled).map(({ id, name }) => ({ id, name }));
       entityProfileId = entityProfiles.some((profile) => profile.id === settings.defaultProfileId) ? settings.defaultProfileId ?? '' : '';
+      void getEntityOntology(collectionId)
+        .then((ontology) => {
+          collectionTypes = ontology.types
+            .filter((type) => !CORE_TYPES.some((core) => core.name === type.name))
+            .map((type) => typeLabel(type.name).toLowerCase());
+        })
+        .catch(() => { collectionTypes = null; });
     } catch {
       // Without the profiles the choice is simply not offered; reading starts as before.
       entityProfiles = [];
@@ -283,6 +294,13 @@
         <option value="">None</option>
         {#each entityProfiles as profile (profile.id)}<option value={profile.id}>{profile.name}</option>{/each}
       </select>
+      {#if entityProfileId !== '' && collectionTypes !== null}
+        {#if collectionTypes.length > 0}
+          <p class="hint">Types read: {entityTypeNames.slice(0, -1).join(', ')} and {entityTypeNames[entityTypeNames.length - 1]}.</p>
+        {:else}
+          <p class="hint">Only the built-in types are read. To also capture types of your own, such as vehicles, define them under People & places before you start.</p>
+        {/if}
+      {/if}
     {/if}
     {#if previewing}<p role="status">Preparing page summary…</p>{/if}
     {#if preview !== null}
@@ -328,6 +346,7 @@
   .actions { flex: none; display: flex; flex-wrap: wrap; justify-content: end; gap: 0.5rem; padding: 0.8rem 1.2rem; border-top: 1px solid #454a4a; }
   button, select { font: inherit; padding: 0.4rem 0.6rem; }
   select { width: 100%; max-width: 100%; text-overflow: ellipsis; }
+  .hint { margin: 0; color: #929997; font-size: 0.82rem; }
   .unavailable { color: #b9bdbc; font-size: 0.82rem; }
   .primary { font-weight: 600; }
 </style>

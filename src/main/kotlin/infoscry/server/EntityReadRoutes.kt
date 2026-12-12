@@ -13,7 +13,8 @@ fun Route.entityReadRoutes(context: AppContext) {
         call.handle {
             val query = call.request.queryParameters
             val type = query["type"]?.takeIf(String::isNotBlank)?.let {
-                runCatching { EntityType.valueOf(it) }.getOrElse { throw BadRequestException("unknown type") }
+                runCatching { EntityType.valueOf(it) }.getOrNull()?.takeIf { type -> context.entityStore.knowsType(call.collectionId(), type) }
+                    ?: throw BadRequestException("unknown type")
             }
             val page = context.entityReadService.list(
                 call.collectionId(),

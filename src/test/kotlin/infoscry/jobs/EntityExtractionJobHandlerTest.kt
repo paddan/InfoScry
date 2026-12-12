@@ -12,6 +12,8 @@ import infoscry.domain.JobState
 import infoscry.domain.SourceLocation
 import infoscry.entity.EntityExtractionJobPayload
 import infoscry.entity.EntityExtractionService
+import infoscry.entity.OntologyType
+import infoscry.entity.OntologyProperty
 import infoscry.entity.EntityExtractor
 import infoscry.entity.EntityUnitSource
 import infoscry.image.ImageIdentity
@@ -179,6 +181,56 @@ class EntityExtractionJobHandlerTest {
     }
 
     @Test
+    fun `ontology snapshot survives edit and stored properties survive restore`() = AppContext.open(dataDir).use { context ->
+        val h = Harness(context)
+        h.document("d1", "Car A weighs 15 kg.")
+        val types = listOf(OntologyType("VEHICLE", "Registered vehicles", listOf(OntologyProperty("weight", "NUMBER", unit = "kg"))))
+        val settings = h.store.setOntology(collection, types, h.store.ontology(collection).version)
+        val job = runBlocking { h.service.start(collection, h.payload()) }
+        h.store.setOntology(collection, emptyList(), settings.version)
+        h.client.answer = { LlmCompletion("""{"mentions":[{"type":"VEHICLE","name":"Car A","excerpt":"Car A weighs 15 kg.","properties":{"weight":"15"}}],"relations":[]}""") }
+        context.jobs.claim(job.id)
+        runBlocking { h.handler().handle(job, JobStage(job.id, context.jobs, context.collections, context.mutations)) }
+        context.jobs.complete(job.id)
+        fun assertProperty() {
+            assertEquals(1, h.count("SELECT count(*) FROM entity_mentions WHERE type='VEHICLE' AND properties->0->>'value'='15'"))
+        }
+        assertProperty()
+        val vehicle = context.entityReadService.list(collection, null, null, false, 0, 10).rows.single()
+        val profile = context.entityReadService.entity(collection, infoscry.entity.EntityId(vehicle.id), false)!!
+        val line = profile.mentions.single().lines.single()
+        assertEquals("Car A weighs 15 kg.", line.excerpt)
+        assertEquals(listOf(infoscry.entity.ValidPropertyValue("weight", "NUMBER", "kg", "15")), line.properties)
+        assertEquals(0, h.service.census(collection, h.profile.id, again = false).toRead)
+        h.source.units[DocumentId("d1")] = listOf(unit("d1", 0, "Anna Berg"))
+        h.client.answer = { ANNA }
+        h.run()
+        h.source.units[DocumentId("d1")] = listOf(unit("d1", 0, "Car A weighs 15 kg."))
+        h.run()
+        assertEquals(2, h.client.calls.get())
+        assertProperty()
+        h.run(h.payload(again = true))
+        assertEquals(3, h.client.calls.get())
+    }
+
+    @Test
+    fun `census counts current passages read with earlier definitions`() = AppContext.open(dataDir).use { context ->
+        val h = Harness(context)
+        h.document("d1", "Anna Berg")
+        h.client.answer = { ANNA }
+        h.run()
+        assertEquals(0, h.service.census(collection, h.profile.id, again = false).earlierDefinitions)
+        val types = listOf(OntologyType("VEHICLE", "Registered vehicles", emptyList()))
+        h.store.setOntology(collection, types, h.store.ontology(collection).version)
+        val census = h.service.census(collection, h.profile.id, again = false)
+        assertEquals(0, census.toRead)
+        assertEquals(1, census.current)
+        assertEquals(1, census.earlierDefinitions)
+        h.run(h.payload(again = true))
+        assertEquals(0, h.service.census(collection, h.profile.id, again = false).earlierDefinitions)
+    }
+
+    @Test
     fun `a run interrupted after three units resumes at the fourth`() = AppContext.open(dataDir).use { context ->
         val h = Harness(context, client = FakeClient(failOnCall = 4))
         h.document("d1", "Anna Berg 1.", "Anna Berg 2.", "Anna Berg 3.", "Anna Berg 4.", "Anna Berg 5.")
@@ -191,6 +243,22 @@ class EntityExtractionJobHandlerTest {
 
         assertEquals(2, h.client.calls.get())
         assertEquals(5, h.count("SELECT count(*) FROM entity_extractions WHERE outcome = 'DONE'"))
+    }
+
+    @Test
+    fun `interrupted extract again resumes within the approved cap`() = AppContext.open(dataDir).use { context ->
+        val h = Harness(context, client = FakeClient(failOnCall = 2))
+        h.document("d1", "Anna Berg 1.", "Anna Berg 2.", "Anna Berg 3.")
+        val job = runBlocking { h.service.start(collection, h.payload(maxUnits = 2, again = true)) }
+        context.jobs.claim(job.id)
+        val stage = JobStage(job.id, context.jobs, context.collections, context.mutations)
+        kotlin.test.assertFails { runBlocking { h.handler().handle(job, stage) } }
+        assertEquals(1, h.count("SELECT count(*) FROM entity_extractions"))
+        h.client.calls.set(0)
+        h.client.failOnCall = -1
+        runBlocking { h.handler().handle(job, stage) }
+        assertEquals(1, h.client.calls.get())
+        assertEquals(2, h.count("SELECT count(*) FROM entity_extractions"))
     }
 
     @Test

@@ -39,6 +39,22 @@ class EntityReadRoutesTest {
     }
 
     @Test
+    fun `filters can use a configured type before its first mention and after definition removal`() = runBlocking {
+        val store = h.server.context.entityStore
+        val collection = CollectionId(h.collectionId)
+        val type = infoscry.entity.OntologyType("VEHICLE", "Vehicles", emptyList())
+        val settings = store.setOntology(collection, listOf(type), store.ontology(collection).version)
+        val path = h.path("entities?type=VEHICLE")
+        assertEquals(HttpStatusCode.OK, h.send("reader", HttpMethod.Get, path).status)
+        val mention = ValidMention(0, EntityType.valueOf("VEHICLE"), "Car", "car", false, null, "Car", null, null)
+        val key = UnitKey(collection, DocumentId("d1"), ContentUnitId("u2"), "b".repeat(64), "1-vehicle")
+        store.commitUnit(key, "p", "m", "{}", ValidatedAnswer(listOf(mention), emptyList(), 0))
+        store.setOntology(collection, emptyList(), settings.version)
+        val response = h.send("reader", HttpMethod.Get, path)
+        assertEquals("VEHICLE", h.json(response).getValue("rows").jsonArray.single().jsonObject.getValue("type").jsonPrimitive.content)
+    }
+
+    @Test
     fun `a reader lists entities, opens one and reads the review queue while an outsider gets 404`() = runBlocking {
         val list = h.send("reader", HttpMethod.Get, h.path("entities?type=PERSON&name=anna"))
         assertEquals(HttpStatusCode.OK, list.status, list.bodyAsText())

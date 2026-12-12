@@ -32,6 +32,7 @@ data class EntityExtractionJobPayload(
     val documentIds: List<String>? = null,
     val again: Boolean = false,
     val maxUnits: Int,
+    val ontology: List<OntologyType> = emptyList(),
 ) {
     init {
         require(profileId.isNotBlank()) { "an entity extraction needs a profile" }
@@ -63,6 +64,8 @@ data class EntityCensus(
     val skipped: Map<String, Int>,
     val estimatedCostUsd: Double?,
     val job: Job?,
+    /** Current passages whose last reading used other type definitions; only Extract again applies the new ones. */
+    val earlierDefinitions: Int = 0,
 )
 
 data class EntityRun(
@@ -129,6 +132,7 @@ data class ExtractionPlan(
     val current: Int,
     val skipped: Map<String, Int>,
     val retired: List<Pair<CollectionId, infoscry.domain.ContentUnitId>>,
+    val earlierDefinitions: Int = 0,
 )
 
 /**
@@ -151,9 +155,13 @@ class EntityExtractionService(
 
     fun census(collectionId: CollectionId, profileId: String?, again: Boolean, documentIds: List<DocumentId>? = null): EntityCensus {
         collections.requireActive(collectionId)
-        val plan = plan(collectionId, documentIds, again)
+        val ontology = store.ontology(collectionId).types
+        val plan = plan(collectionId, documentIds, again, ontology)
         val profile = profileId?.let(profiles)
-        return EntityCensus(plan.toRead.size, plan.current, plan.skipped, profile?.let { estimate(it, plan.toRead) }, latest(collectionId))
+        return EntityCensus(
+            plan.toRead.size, plan.current, plan.skipped, profile?.let { estimate(it, plan.toRead, ontology) }, latest(collectionId),
+            plan.earlierDefinitions,
+        )
     }
 
     fun run(collectionId: CollectionId): EntityRun? {
@@ -177,7 +185,10 @@ class EntityExtractionService(
             synchronized(enqueueLock) {
                 val create = {
                     activeJobs(collectionId).firstOrNull { EntityExtractionJobPayload.decode(it.payload).covers(payload) }?.id
-                        ?: jobs.enqueue(JobType.ENTITY_EXTRACTION, collectionId, payload.encode(), total = 0).id
+                        ?: jobs.enqueue(
+                            JobType.ENTITY_EXTRACTION, collectionId,
+                            payload.copy(ontology = store.ontology(collectionId).types).encode(), total = 0,
+                        ).id
                 }
                 val id = if (requestId == null) create() else startRequests.claim(requestId, KIND, EntityStore.sha256(payload.encode()), create)
                 checkNotNull(jobs.get(id))
@@ -210,13 +221,20 @@ class EntityExtractionService(
     }
 
     /** Sorts the scope's units: to read, already current, reusable from a stored answer, or left out. */
-    fun plan(collectionId: CollectionId, documentIds: List<DocumentId>?, again: Boolean): ExtractionPlan {
+    fun plan(
+        collectionId: CollectionId,
+        documentIds: List<DocumentId>?,
+        again: Boolean,
+        ontology: List<OntologyType> = store.ontology(collectionId).types,
+    ): ExtractionPlan {
+        val schemaVersion = if (ontology.isEmpty()) ENTITY_SCHEMA_VERSION else "$ENTITY_SCHEMA_VERSION-${EntityStore.sha256(Json.encodeToString(ontology))}"
         val wanted = documentIds?.toSet()
         val toRead = mutableListOf<PlannedUnit>()
         val reuse = mutableListOf<PlannedUnit>()
         val skipped = sortedMapOf<String, Int>()
         val retired = mutableListOf<Pair<CollectionId, infoscry.domain.ContentUnitId>>()
         var current = 0
+        var earlierDefinitions = 0
         for (document in source.documents(collectionId)) {
             if (wanted != null && document.id !in wanted) continue
             if (source.isBusy(document.id)) {
@@ -228,25 +246,29 @@ class EntityExtractionService(
             store.unitsWithClaims(document.id).filterNot(unitIds::contains).forEach { retired += collectionId to it }
             for (unit in units) {
                 if (unit.extractedText.isBlank() || ImageIdentity.isImageOrdinal(unit.ordinal)) continue
-                val key = UnitKey(collectionId, document.id, unit.id, EntityStore.sha256(unit.extractedText), ENTITY_SCHEMA_VERSION)
-                val stored = store.extraction(key)
+                val key = UnitKey(collectionId, document.id, unit.id, EntityStore.sha256(unit.extractedText), schemaVersion)
                 val planned = PlannedUnit(document, unit, key)
+                if (again) {
+                    toRead += planned
+                    continue
+                }
+                val doneVersion = store.lastDoneVersion(key)
                 when {
-                    again -> toRead += planned
-                    stored?.outcome == "DONE" -> {
-                        if (store.claimHashes(unit.id) != setOf(key.textSha256)) reuse += planned
+                    doneVersion != null -> {
+                        if (store.claimHashes(unit.id) != setOf(key.textSha256)) reuse += planned.copy(key = key.copy(schemaVersion = doneVersion))
                         current++
+                        if (doneVersion != schemaVersion) earlierDefinitions++
                     }
-                    stored?.outcome == "FAILED" && stored.failureCount >= 2 -> skipped.merge(SKIP_FAILED_TWICE, 1, Int::plus)
+                    (store.extraction(key)?.failureCount ?: 0) >= 2 -> skipped.merge(SKIP_FAILED_TWICE, 1, Int::plus)
                     else -> toRead += planned
                 }
             }
         }
-        return ExtractionPlan(toRead, reuse, current, skipped, retired)
+        return ExtractionPlan(toRead, reuse, current, skipped, retired, earlierDefinitions)
     }
 
-    private fun estimate(profile: LlmProfile, units: List<PlannedUnit>): Double {
-        val promptBytes = EntityExtractor.systemPrompt("").toByteArray(Charsets.UTF_8).size
+    private fun estimate(profile: LlmProfile, units: List<PlannedUnit>, ontology: List<OntologyType>): Double {
+        val promptBytes = EntityExtractor.systemPrompt("", ontology).toByteArray(Charsets.UTF_8).size
         val inputTokens = units.sumOf { (it.unit.extractedText.toByteArray(Charsets.UTF_8).size + promptBytes) / 4.0 }
         val outputTokens = units.size * TYPICAL_OUTPUT_TOKENS
         return (inputTokens * profile.inputPricePerMillion + outputTokens * profile.outputPricePerMillion) / 1_000_000.0
@@ -281,7 +303,7 @@ class EntityExtractionService(
             val output = minOf(EntityExtractor.DEFAULT_MAX_OUTPUT_TOKENS, profile.maxOutputTokens)
             val prompt = EntityExtractor.systemPrompt("").toByteArray(Charsets.UTF_8).size
             val input = (profile.contextWindow - output - prompt - INPUT_MARGIN).coerceAtLeast(MIN_INPUT_BYTES)
-            return EntityExtractor(LlmClients.completion(profile), maxInputBytes = input, maxOutputTokens = output)
+            return EntityExtractor(LlmClients.completion(profile), maxInputBytes = input, maxOutputTokens = output, contextWindow = profile.contextWindow, profile = profile)
         }
 
         private const val INPUT_MARGIN = 1_024

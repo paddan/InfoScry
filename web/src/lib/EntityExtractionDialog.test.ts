@@ -77,4 +77,27 @@ describe('EntityExtractionDialog', () => {
     await screen.findByText('0 units will be read.');
     expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('names the types it reads, including the collection types', async () => {
+    open({ ontology: { version: 2, types: [
+      { name: 'PERSON', description: 'x', properties: [{ name: 'height', kind: 'NUMBER', unit: 'cm' }] },
+      { name: 'COURT_CASE', description: 'Cases', properties: [] },
+    ] } });
+    expect(screen.getByText('Reads people, organizations, places, events and court case, with the properties defined for them.')).toBeTruthy();
+  });
+
+  it('says when current passages were read with earlier definitions', async () => {
+    vi.mocked(api.getEntityCensus).mockResolvedValue({ toRead: 0, current: 30, skipped: {}, estimatedCostUsd: 0, job: null, earlierDefinitions: 7 });
+    open();
+    expect(await screen.findByText(/7 units were read before the current types were saved and keep their earlier values/)).toBeTruthy();
+    await fireEvent.click(screen.getByLabelText('Extract again'));
+    await waitFor(() => expect(screen.queryByText(/were read before the current types/)).toBeNull());
+  });
+
+  it('can open with Extract again chosen and explains what it costs', async () => {
+    open({ initialAgain: true });
+    expect((screen.getByLabelText('Extract again') as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByText(/Reads every passage again, including those already read/)).toBeTruthy();
+    await waitFor(() => expect(vi.mocked(api.getEntityCensus)).toHaveBeenLastCalledWith('c1', 'p2', true));
+  });
 });

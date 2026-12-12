@@ -147,7 +147,8 @@ covers settings-to-search against fake embeddings.
 People, places and events are implemented: an LLM extracts mentions and
 relations per passage with verbatim excerpts, from a collection job or after an
 import or rescan, and editors review claims and same-name identities. Investigate
-gets three non-citable lookup tools. See the
+gets three non-citable lookup tools. Editors can add collection-specific types and typed properties in the
+[collection ontology](docs/specs/2026-12-11-collection-ontology-design.md). See the
 [design](docs/specs/2026-12-06-entity-extraction-design.md) and
 [usage](docs/usage.md#people-places-and-events). `EntitiesBrowserAcceptanceTest`
 covers extract-review-open against a fake provider.

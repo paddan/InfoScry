@@ -116,6 +116,52 @@ class ExtractionValidatorTest {
     }
 
     @Test
+    fun `configured type and typed property values are retained only when valid`() {
+        val type = OntologyType("VEHICLE", "Vehicles", listOf(OntologyProperty("weight", "NUMBER", "kg", emptyList()), OntologyProperty("color", "CHOICE", null, listOf("red", "blue"))))
+        val answer = ExtractionAnswer(listOf(AnswerMention("VEHICLE", "Volvo", excerpt = "Volvo weighs 15 kg, blue", properties = mapOf("weight" to "15", "color" to "red", "unknown" to "x"))), emptyList())
+        val valid = ExtractionValidator.validate(answer, "Volvo weighs 15 kg, blue", listOf(type))
+        assertEquals("VEHICLE", valid.mentions.single().type.name)
+        assertEquals(listOf(ValidPropertyValue("weight", "NUMBER", "kg", "15")), valid.mentions.single().propertyValues)
+    }
+
+    @Test
+    fun `fabricated values and number values with a mismatched unit are discarded`() {
+        val type = OntologyType("VEHICLE", "Vehicles", listOf(OntologyProperty("weight", "NUMBER", "kg"), OntologyProperty("color", "CHOICE", options = listOf("red", "blue"))))
+        val mention = AnswerMention("VEHICLE", "Volvo", excerpt = "Volvo weighs 15 lb and is red", properties = mapOf("weight" to "15", "color" to "blue"))
+        val result = ExtractionValidator.validate(ExtractionAnswer(listOf(mention)), mention.excerpt, listOf(type))
+        assertTrue(result.mentions.single().propertyValues.isEmpty())
+    }
+
+    @Test
+    fun `numeric property matching respects signs decimals unit boundaries and case`() {
+        val type = OntologyType("ITEM", "An item", listOf(OntologyProperty("power", "NUMBER", "mW")))
+        fun property(value: String, excerpt: String) = ExtractionValidator.validate(
+            ExtractionAnswer(listOf(AnswerMention("ITEM", "X", excerpt = excerpt, properties = mapOf("power" to value)))), excerpt, listOf(type),
+        ).mentions.single().propertyValues
+        assertTrue(property("15", "X consumed -15 mW").isEmpty())
+        assertTrue(property("5", "X consumed 1.5 mW").isEmpty())
+        assertTrue(property("15", "X consumed 15 mW/m").isEmpty())
+        assertTrue(property("15", "X consumed 15 MW").isEmpty())
+        assertEquals("15", property("15", "X consumed 15 mW").single().value)
+    }
+
+    @Test
+    fun `choice and date values require whole-value boundaries`() {
+        val type = OntologyType("ITEM", "An item", listOf(OntologyProperty("color", "CHOICE", options = listOf("red")), OntologyProperty("date", "DATE")))
+        val mention = AnswerMention("ITEM", "X", excerpt = "X has a hundred redacted and date 1986-03-030", properties = mapOf("color" to "red", "date" to "1986-03-03"))
+        val result = ExtractionValidator.validate(ExtractionAnswer(listOf(mention)), mention.excerpt, listOf(type))
+        assertTrue(result.mentions.single().propertyValues.isEmpty())
+    }
+
+    @Test
+    fun `property units must match the source even if the answer changes excerpt case`() {
+        val type = OntologyType("DEVICE", "Devices", listOf(OntologyProperty("power", "NUMBER", "MW")))
+        val mention = AnswerMention("DEVICE", "Lamp", excerpt = "Lamp 15 MW", properties = mapOf("power" to "15"))
+        val result = ExtractionValidator.validate(ExtractionAnswer(listOf(mention)), "Lamp 15 mW", listOf(type))
+        assertTrue(result.mentions.single().propertyValues.isEmpty())
+    }
+
+    @Test
     fun `invalid JSON throws ExtractionInvalidException`() {
         assertFailsWith<ExtractionInvalidException> { ExtractionValidator.parse("not json") }
         assertFailsWith<ExtractionInvalidException> { ExtractionValidator.parse("""{"mentions":"x"}""") }
