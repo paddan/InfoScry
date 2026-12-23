@@ -1,9 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import {
     ApiError,
-    askDefaultProfile,
-    listLlmProfilePrices,
     readAskEvents,
     startAsk,
     type AskEvidence,
@@ -11,13 +9,13 @@
     type AskHistoryEntry,
     type LlmProfilePrice,
   } from './api';
+  import MarkdownAnswer from './MarkdownAnswer.svelte';
   import { evidenceSourceLabel } from './evidenceLabel';
 
   export let collectionId: string;
   export let onOpenSource: (evidence: AskEvidence) => void | Promise<void>;
   export let askProfile = '';
   export let availableProfiles: LlmProfilePrice[] = [];
-  export let profileStatus = 'Loading profiles…';
   /** The page owns the open conversation for this view; a row click or a new conversation moves it once. */
   export let conversationId: string | null = null;
   /** The stored answers the page loaded; the panel replays the selected row from this same list. */
@@ -39,14 +37,8 @@
   let requestProfile = '';
   let askError: string | null = null;
   let askStatus: string | null = null;
-  let profilePrices: LlmProfilePrice[] = [];
   let usage: { inputTokens: number; outputTokens: number } | null = null;
   let answerEvidence: AskEvidence[] = [];
-  let renderedAnswerParts: { text: string; evidence: AskEvidence | null }[] = [];
-  /** The sources the answer actually cites, once each and in the order they were supplied. */
-  function citedEvidence(evidence: AskEvidence[], parts: { evidence: AskEvidence | null }[]): AskEvidence[] {
-    return evidence.filter((item) => parts.some((part) => part.evidence?.id === item.id));
-  }
   let askGeneration = 0;
   /** Every in-flight stream's controller; a destroyed panel aborts them all so no drain leaks. */
   let activeControllers = new Set<AbortController>();
@@ -58,29 +50,12 @@
   let streamStartedFrom: string | null = null;
   let previousConversationId: string | null = null;
 
-  async function loadConfiguration(): Promise<void> {
-    try {
-      if (askProfile === '') askProfile = await askDefaultProfile();
-    } catch {
-      profileStatus = 'No default Ask profile is configured.';
-    }
-    try {
-      profilePrices = await listLlmProfilePrices();
-      availableProfiles = profilePrices;
-      if (availableProfiles.length === 0) profileStatus = 'No LLM profiles are available.';
-    } catch {
-      // Pricing is optional; Ask remains usable when profile listing is unavailable.
-      profileStatus = 'Could not load LLM profiles.';
-    }
-  }
-
   /** Show one stored answer, exactly as the history column selected it. */
   function showStored(stored: AskHistoryEntry): void {
     liveAnswerVisible = false;
     storedQuestion = stored.question;
     answerText = stored.answer;
     answerEvidence = stored.evidence;
-    renderedAnswerParts = splitAnswer(stored.answer, stored.evidence);
     usage = { inputTokens: stored.inputTokens, outputTokens: stored.outputTokens };
     costUsd = stored.costUsd;
   }
@@ -91,7 +66,6 @@
     storedQuestion = '';
     answerText = '';
     answerEvidence = [];
-    renderedAnswerParts = [];
     usage = null;
     costUsd = null;
   }
@@ -140,7 +114,6 @@
     costUsd = null;
     answerText = '';
     answerEvidence = [];
-    renderedAnswerParts = [];
     usage = null;
     askError = null;
     askStatus = 'Preparing answer…';
@@ -177,7 +150,6 @@
       case 'delta':
         liveAnswerVisible = true;
         answerText += event.text;
-        renderedAnswerParts = splitAnswer(answerText, answerEvidence);
         askStatus = 'Generating answer…';
         break;
       case 'usage':
@@ -189,7 +161,6 @@
         liveAnswerVisible = true;
         answerText = event.text;
         answerEvidence = event.evidence;
-        renderedAnswerParts = splitAnswer(answerText, answerEvidence);
         askStatus = null;
         if (event.conversationId !== undefined) onAnswerStored(event.conversationId);
         // The completion event is the user-visible end of the turn: the Ask action may start again
@@ -205,26 +176,10 @@
     }
   }
 
-  function splitAnswer(text: string, evidence: AskEvidence[]): { text: string; evidence: AskEvidence | null }[] {
-    const evidenceById = new Map(evidence.map((item) => [item.id, item]));
-    const parts: { text: string; evidence: AskEvidence | null }[] = [];
-    const matcher = /\[S\d+\]/g;
-    let cursor = 0;
-    for (const match of text.matchAll(matcher)) {
-      const index = match.index ?? 0;
-      if (index > cursor) parts.push({ text: text.slice(cursor, index), evidence: null });
-      const id = match[0].slice(1, -1);
-      parts.push({ text: match[0], evidence: evidenceById.get(id) ?? null });
-      cursor = index + match[0].length;
-    }
-    if (cursor < text.length || parts.length === 0) parts.push({ text: text.slice(cursor), evidence: null });
-    return parts;
-  }
-
   function estimatedCost(): string | null {
     if (costUsd !== null) return `$${costUsd.toFixed(4)}`;
     if (usage === null) return null;
-    const profile = profilePrices.find((item) => item.name === requestProfile);
+    const profile = availableProfiles.find((item) => item.name === requestProfile);
     if (profile === undefined) return null;
     const cost = (usage.inputTokens * profile.inputPricePerMillion + usage.outputTokens * profile.outputPricePerMillion) / 1_000_000;
     return `$${cost.toFixed(4)}`;
@@ -235,7 +190,6 @@
     return failure instanceof Error ? failure.message : 'Something went wrong.';
   }
 
-  onMount(loadConfiguration);
   onDestroy(() => activeControllers.forEach((controller) => controller.abort()));
 </script>
 
@@ -252,16 +206,12 @@
   {#if askStatus !== null}<p role="status">{askStatus}</p>{/if}
   {#if askError !== null}<p role="alert">{askError}</p>{/if}
   {#if answerText !== ''}
-    <div class="answer" aria-label="Answer">
-      {#each renderedAnswerParts as part, index (`${index}-${part.text}`)}
-        {#if part.evidence !== null}
-          <button class="citation" type="button" onclick={() => onOpenSource(part.evidence!)} title={evidenceSourceLabel(part.evidence)} aria-label={`Open source ${part.text.slice(1, -1)}, ${evidenceSourceLabel(part.evidence)}`}>{part.text}</button>
-        {:else}{part.text}{/if}
-      {/each}
-    </div>
-    {#if citedEvidence(answerEvidence, renderedAnswerParts).length > 0}
+    {@const citedIds = new Set(Array.from(answerText.matchAll(/\[(S\d+)\]/g), (match) => match[1]))}
+    {@const citedEvidence = answerEvidence.filter((item) => citedIds.has(item.id))}
+    <MarkdownAnswer text={answerText} evidence={answerEvidence} {onOpenSource} label="Answer" />
+    {#if citedEvidence.length > 0}
       <ul class="sources" aria-label="Sources">
-        {#each citedEvidence(answerEvidence, renderedAnswerParts) as item (item.id)}
+        {#each citedEvidence as item (item.id)}
           <li><button class="citation" type="button" onclick={() => onOpenSource(item)}>[{item.id}] {evidenceSourceLabel(item)}</button></li>
         {/each}
       </ul>
@@ -286,12 +236,6 @@
   button { font: inherit; padding: 0.45rem; }
   textarea { padding: 0.5rem; resize: vertical; }
   .stored-question { font-weight: 600; margin: 1rem 0 0; }
-  .answer {
-    line-height: 1.6;
-    margin-top: 1rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
   .citation {
     background: transparent;
     border: 0;

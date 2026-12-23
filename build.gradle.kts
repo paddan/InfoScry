@@ -106,6 +106,25 @@ dependencies {
 // shows its own Dock icon. Test JVMs and the processes tests spawn pass the same flag explicitly.
 tasks.withType<JavaExec>().configureEach { jvmArgs("-Djava.awt.headless=true") }
 
+// Podman on macOS exposes the default machine's Docker API in the user's temporary
+// directory. Only supply test JVM defaults when Docker has no configured or local socket.
+tasks.withType<Test>().configureEach {
+    if (System.getProperty("os.name") == "Mac OS X" &&
+        environment["DOCKER_HOST"] == null && environment["DOCKER_CONTEXT"] == null &&
+        !file("/var/run/docker.sock").exists() &&
+        !file("${System.getProperty("user.home")}/.docker/run/docker.sock").exists()
+    ) {
+        val tempDir = providers.environmentVariable("TMPDIR").orElse(System.getProperty("java.io.tmpdir")).get()
+        val socket = file(tempDir).resolve("podman/podman-machine-default-api.sock")
+        if (socket.exists()) {
+            environment("DOCKER_HOST", "unix://${socket.absolutePath}")
+            if (environment["TESTCONTAINERS_RYUK_DISABLED"] == null) {
+                environment("TESTCONTAINERS_RYUK_DISABLED", "true")
+            }
+        }
+    }
+}
+
 tasks.test {
     // `external` is the tag for the tests that need a tool installed on this machine: the real OCR
     // reading, and later the real Calibre conversion. They are excluded here and run by `externalTest`,

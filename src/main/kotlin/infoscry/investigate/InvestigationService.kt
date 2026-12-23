@@ -447,7 +447,7 @@ class InvestigationService(
                 draftSeq: Int,
             ) {
                 var currentAnswer = answer
-                var validation = CitationValidator().validate(currentAnswer, evidence)
+                var validation = CitationValidator().validate(currentAnswer, evidence, allowBareIds = true)
 
                 // The total budget bounds every provider operation, correction included: with no
                 // time left the turn fails rather than report an answer it could not finalize.
@@ -521,7 +521,7 @@ class InvestigationService(
                                 currentAnswer = correctionResult.text
                                 supersededSeqs.add(draftSeq)
                                 messageRecords.add(seq++ to LlmMessage("assistant", currentAnswer))
-                                validation = CitationValidator().validate(currentAnswer, evidence)
+                                validation = CitationValidator().validate(currentAnswer, evidence, allowBareIds = true)
                             }
                         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
                             if (totalDeadlineBoundsCorrection || totalDeadlinePassed()) {

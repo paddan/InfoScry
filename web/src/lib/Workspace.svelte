@@ -35,7 +35,7 @@
     listCollections,
     listInvestigations,
     listDocumentRevisions,
-    listLlmProfilePrices,
+    listLlmProfiles,
     readSource,
     isImageRegionLocator,
     listImages,
@@ -121,10 +121,10 @@
   }
   /** The collection Manage prompts asked Admin to show the Prompts section of; cleared once it is shown. */
   let promptsPendingFor: string | null = null;
-  let askProfiles: LlmProfilePrice[] = [];
-  let investigateProfiles: LlmProfilePrice[] = [];
-  let askProfileStatus = 'Loading profiles…';
-  let investigateProfileStatus = 'Loading profiles…';
+  let availableProfiles: LlmProfilePrice[] = [];
+  let profileState: 'loading' | 'ready' | 'error' = 'loading';
+  $: profileStatus = profileState === 'loading' ? 'Loading profiles…'
+    : profileState === 'error' ? 'Could not load LLM profiles.' : 'No LLM profiles are available.';
   let hits: SearchHit[] = [];
   /** The other names the last search also searched, and whether some were left out. */
   let alsoSearched: string[] = [];
@@ -671,16 +671,34 @@
 
   function selectMode(modeName: 'SEARCH' | 'ASK' | 'INVESTIGATE' | 'ENTITIES' | 'ADMIN'): void {
     if (activeMode !== modeName) closeSourceSheetWithoutFocus();
-    // Admin may have measured a profile's tool calling; the Investigate select must show that, not the start-up read.
-    if (modeName === 'INVESTIGATE' && activeMode === 'ADMIN') void refreshInvestigateProfiles();
+    if (modeName === 'ASK' || modeName === 'INVESTIGATE') void refreshProfiles();
     activeMode = modeName;
   }
 
-  async function refreshInvestigateProfiles(): Promise<void> {
+  async function openLlmProfiles(): Promise<void> {
+    adminTab = 'LLM';
+    selectMode('ADMIN');
+    await tick();
+    document.getElementById('admin-tab-llm')?.focus();
+  }
+
+  let profileRefresh = 0;
+  async function refreshProfiles(): Promise<void> {
+    const generation = ++profileRefresh;
     try {
-      investigateProfiles = await listLlmProfilePrices();
+      const { profiles, defaults } = await listLlmProfiles();
+      if (generation !== profileRefresh) return;
+      const available = profiles.filter((profile) => profile.enabled !== false);
+      function selection(current: string, defaultId: string | null): string {
+        if (available.some((profile) => profile.name === current)) return current;
+        return available.find((profile) => profile.id === defaultId)?.name ?? available[0]?.name ?? '';
+      }
+      availableProfiles = available;
+      profileState = 'ready';
+      askProfile = selection(askProfile, defaults.ASK);
+      investigateProfile = selection(investigateProfile, defaults.INVESTIGATE);
     } catch {
-      // The list already on screen stays; a refused read must not clear the select.
+      if (generation === profileRefresh) profileState = 'error';
     }
   }
 
@@ -698,7 +716,7 @@
     selectMode('ADMIN');
   }
 
-  $: selectedInvestigateProfile = investigateProfiles.find((profile) => profile.name === investigateProfile) ?? null;
+  $: selectedInvestigateProfile = availableProfiles.find((profile) => profile.name === investigateProfile) ?? null;
   $: investigateRemedy = selectedInvestigateProfile === null ? null : toolCallingRemedy(toolCallingState(selectedInvestigateProfile));
 
   function handleTabKeydown(event: KeyboardEvent): void {
@@ -1092,7 +1110,7 @@
             <p>Create or select a collection and add documents: upload files from this computer, or pick them in the folders the server offers for import.</p>
           {:else if adminTab === 'JOBS'}
             <p>Imports, rescans and other work that is queued or running. Stopping a job keeps what it has already saved.</p>
-          {:else}
+          {:else if adminTab === 'LLM'}
             <p>Configure the LLM profiles Ask, Investigate and OCR can use. A profile that passes the image check can also read scanned pages. API keys stay in environment variables.</p>
           {/if}
         </div>
@@ -1104,24 +1122,32 @@
       {:else}
         <div class="sidebar-note">
           <span class="eyebrow">{activeMode === 'ASK' ? 'GROUNDED ANSWERS' : 'RESEARCH MODE'}</span>
-          <label for="llm-profile">LLM profile</label>
+          {#if profileState === 'error'}
+            <p role="alert">Could not refresh LLM profiles. <button class="manage-prompts" type="button" onclick={refreshProfiles}>Retry</button></p>
+          {/if}
+          <div class="profile-heading">
+            <label for="llm-profile">LLM profile</label>
+            {#if user.role === 'ADMIN'}
+              <button type="button" class="manage-prompts" onclick={openLlmProfiles}>Manage LLM profiles</button>
+            {:else if profileState === 'ready' && !availableProfiles.length}
+              <p>Ask a server administrator to configure an LLM profile.</p>
+            {/if}
+          </div>
           {#if activeMode === 'ASK'}
-            <select id="llm-profile" bind:value={askProfile} disabled={askProfiles.length === 0}>
-              {#if askProfiles.length === 0}<option value="">{askProfileStatus}</option>{/if}
-              {#each askProfiles as profile (profile.name)}<option value={profile.name}>{profile.name}</option>{/each}
+            <select id="llm-profile" bind:value={askProfile} disabled={availableProfiles.length === 0}>
+              {#if availableProfiles.length === 0}<option value="">{profileStatus}</option>{/if}
+              {#each availableProfiles as profile (profile.name)}<option value={profile.name}>{profile.name}</option>{/each}
             </select>
-            {#if askProfiles.length === 0}<p>{askProfileStatus}</p>{/if}
             <div class="prompt-control">
               <PromptSelect bind:this={askPromptSelect} collectionId={selectedCollectionId} role="ASK" bind:value={askPrompt} />
               <button type="button" class="manage-prompts" onclick={() => openPromptManagement(selectedCollectionId)}>Manage prompts</button>
             </div>
             <p>Ask retrieves evidence for one answer. Search filters apply to Search only.</p>
           {:else}
-            <select id="llm-profile" bind:value={investigateProfile} disabled={investigateProfiles.length === 0}>
-              {#if investigateProfiles.length === 0}<option value="">{investigateProfileStatus}</option>{/if}
-              {#each investigateProfiles as profile (profile.name)}<option value={profile.name}>{profileOptionLabel(profile.name, toolCallingState(profile))}</option>{/each}
+            <select id="llm-profile" bind:value={investigateProfile} disabled={availableProfiles.length === 0}>
+              {#if availableProfiles.length === 0}<option value="">{profileStatus}</option>{/if}
+              {#each availableProfiles as profile (profile.name)}<option value={profile.name}>{profileOptionLabel(profile.name, toolCallingState(profile))}</option>{/each}
             </select>
-            {#if investigateProfiles.length === 0}<p>{investigateProfileStatus}</p>{/if}
             <div class="prompt-control">
               <PromptSelect
                 bind:this={investigatePromptSelect}
@@ -1299,7 +1325,7 @@
                 onDocumentDeleted={handleManagedDocumentDeleted}
                 onRetryDocument={retryManagedDocument}
                 onRetryAllDocuments={retryAllManagedDocuments}
-                onOpenLlmProfiles={user.role === 'ADMIN' ? () => (adminTab = 'LLM') : undefined}
+                onOpenLlmProfiles={user.role === 'ADMIN' ? openLlmProfiles : undefined}
                 isAdmin={user.role === 'ADMIN'}
                 promptsPendingFor={promptsPendingFor}
                 onPromptsRevealed={() => (promptsPendingFor = null)}
@@ -1322,7 +1348,7 @@
       </div>
 
     {#key selectedCollectionId}
-      <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" hidden={activeMode !== 'ASK'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<AskPanel collectionId={selectedCollectionId} bind:askProfile bind:availableProfiles={askProfiles} bind:profileStatus={askProfileStatus} bind:conversationId={askConversationId} entries={askEntries} onAnswerStored={handleAskStored} onAskStarted={handleAskStarted} onAnswerFinished={handleAskFinished} prompt={askPrompt} onPromptRefused={() => askPromptSelect?.reload()} onOpenSource={(evidence) => openEvidence(evidence, evidenceHit(evidence))} /></div>
+      <div id="panel-ask" role="tabpanel" aria-labelledby="tab-ask" hidden={activeMode !== 'ASK'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<AskPanel collectionId={selectedCollectionId} {askProfile} {availableProfiles} bind:conversationId={askConversationId} entries={askEntries} onAnswerStored={handleAskStored} onAskStarted={handleAskStarted} onAnswerFinished={handleAskFinished} prompt={askPrompt} onPromptRefused={() => askPromptSelect?.reload()} onOpenSource={(evidence) => openEvidence(evidence, evidenceHit(evidence))} /></div>
       <div id="panel-entities" role="tabpanel" aria-labelledby="tab-entities" hidden={activeMode !== 'ENTITIES'}>
         {#if activeMode === 'ENTITIES' && entityCollection !== null}
           <EntitiesPanel collectionId={entityCollection.id} collectionName={entityCollection.name} canEdit={entityCollection.callerRole !== 'READER'} onOpenLine={openEntityLine} />
@@ -1330,7 +1356,7 @@
           <p>Select a collection first.</p>
         {/if}
       </div>
-      <div id="panel-investigate" role="tabpanel" aria-labelledby="tab-investigate" hidden={activeMode !== 'INVESTIGATE'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<InvestigatePanel collectionId={selectedCollectionId} bind:conversationId={investigateConversationId} onConversationStarted={handleInvestigationStarted} onConversationFinished={handleInvestigationFinished} onWorkingChanged={handleInvestigateWorking} effortLevel={investigateEffort} onResolvedLimits={handleResolvedLimits} bind:profile={investigateProfile} bind:availableProfiles={investigateProfiles} bind:profileStatus={investigateProfileStatus} prompt={investigatePrompt} onPromptRefused={() => investigatePromptSelect?.reload()} onOpenSource={openInvestigationSource} /></div>
+      <div id="panel-investigate" role="tabpanel" aria-labelledby="tab-investigate" hidden={activeMode !== 'INVESTIGATE'}>{#if deleteError !== null}<p role="alert">{deleteError}</p>{/if}<InvestigatePanel collectionId={selectedCollectionId} bind:conversationId={investigateConversationId} onConversationStarted={handleInvestigationStarted} onConversationFinished={handleInvestigationFinished} onWorkingChanged={handleInvestigateWorking} effortLevel={investigateEffort} onResolvedLimits={handleResolvedLimits} profile={investigateProfile} {availableProfiles} prompt={investigatePrompt} onPromptRefused={() => investigatePromptSelect?.reload()} onOpenSource={openInvestigationSource} /></div>
     {/key}
     </div>
     </div>
@@ -1470,6 +1496,7 @@
   .limit-settings { display: grid; gap: 0.45rem; margin: 0; border: 0; border-top: 1px solid #2d3131; padding: 0.85rem 0 0; }
   .prompt-control { display: grid; gap: 0.4rem; justify-items: start; }
   .prompt-control :global(.prompt-select) { width: 100%; }
+  .profile-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
   .manage-prompts { background: transparent; border: 0; color: #c4a77d; cursor: pointer; font: inherit; font-size: 0.85rem; padding: 0.2rem 0; text-decoration: underline; }
   .limit-settings legend { padding: 0; color: #858a8a; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
   .sidebar-footer .signed-in { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }

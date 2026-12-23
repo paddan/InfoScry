@@ -367,7 +367,7 @@ class InvestigationRoutesTest {
             listOf("""{"choices":[{"delta":{"content":"Mira signed the note [S1]."},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":8}}"""),
         )
         val followUpAnswer = sse(
-            listOf("""{"choices":[{"delta":{"content":"The note was signed [S1]."},"finish_reason":"stop"}],"usage":{"prompt_tokens":21,"completion_tokens":5}}"""),
+            listOf("""{"choices":[{"delta":{"content":"The note was signed (S1)."},"finish_reason":"stop"}],"usage":{"prompt_tokens":21,"completion_tokens":5}}"""),
         )
 
         FakeOpenAiServer(
@@ -419,7 +419,12 @@ class InvestigationRoutesTest {
             )
             assertEquals(HttpStatusCode.OK, history.status, history.bodyAsText())
             assertContains(history.bodyAsText(), "Mira signed the note [S1].")
-            assertContains(history.bodyAsText(), "The note was signed [S1].")
+            assertContains(history.bodyAsText(), "The note was signed (S1).")
+            val answers = Json.parseToJsonElement(history.bodyAsText()).jsonObject.getValue("investigation")
+                .jsonObject.getValue("messages").jsonArray.filter { it.jsonObject.getValue("role").jsonPrimitive.content == "assistant" }
+            assertEquals(listOf(listOf("S1"), listOf("S1")), answers.map { answer ->
+                answer.jsonObject.getValue("eligibleIds").jsonArray.map { it.jsonPrimitive.content }
+            })
         }
     }
 

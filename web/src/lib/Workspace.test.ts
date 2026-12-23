@@ -361,6 +361,93 @@ describe('app shell', () => {
     expect(calls.some((call) => call.url === '/api/collections/nightfall' && call.init?.method === 'PATCH')).toBe(true);
   });
 
+  it('retries a failed Ask profile read and selects the configured default', async () => {
+    let unavailable = true;
+    stubFetch({
+      list: () => jsonResponse({ collections: [collection('Default')] }),
+      profiles: () => unavailable
+        ? jsonResponse({ error: { code: 'UNAVAILABLE', message: 'Unavailable' } }, 503)
+        : jsonResponse({
+            profiles: [{ id: 'a', name: 'Fast', enabled: true }, { id: 'b', name: 'Deep', enabled: true }],
+            defaults: { ASK: 'b', INVESTIGATE: 'a' },
+          }),
+    });
+    render(Workspace, { props: { user: { ...TEST_USER, role: 'USER' } } });
+    await screen.findByText('Default');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Ask' }));
+    const retry = await screen.findByRole('button', { name: 'Retry' });
+    unavailable = false;
+    await fireEvent.click(retry);
+    await waitFor(() => expect((screen.getByLabelText('LLM profile') as HTMLSelectElement).value).toBe('Deep'));
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  });
+
+  it('lets a regular user pick an enabled Ask profile added after sign-in without an Ask default', async () => {
+    let configured = false;
+    stubFetch({
+      list: () => jsonResponse({ collections: [collection('Default')] }),
+      defaults: () => jsonResponse({ error: { code: 'NOT_FOUND', message: 'No default' } }, 404),
+      profiles: () => jsonResponse({
+        profiles: configured ? [
+          { id: 'off', name: 'Disabled', enabled: false },
+          { id: 'a', name: 'Fast', enabled: true },
+          { id: 'b', name: 'Deep', enabled: true },
+        ] : [],
+        defaults: { ASK: null, INVESTIGATE: 'b' },
+      }),
+    });
+    render(Workspace, { props: { user: { ...TEST_USER, role: 'USER' } } });
+    await screen.findByText('Default');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Ask' }));
+    await screen.findByText('Ask a server administrator to configure an LLM profile.');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+    configured = true;
+    await fireEvent.click(screen.getByRole('tab', { name: 'Ask' }));
+    const select = screen.getByLabelText('LLM profile') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(select.options, (option) => option.value)).toEqual(['Fast', 'Deep']));
+    expect(select.value).toBe('Fast');
+    await fireEvent.change(select, { target: { value: 'Deep' } });
+    await fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+    await fireEvent.click(screen.getByRole('tab', { name: 'Ask' }));
+    expect((screen.getByLabelText('LLM profile') as HTMLSelectElement).value).toBe('Deep');
+  });
+
+  it.each(['Ask', 'Investigate'])('opens model settings from %s and refreshes both profile selectors', async (mode) => {
+    let configured = false;
+    stubFetch({
+      list: () => jsonResponse({ collections: [collection('Default')] }),
+      profiles: () => jsonResponse({
+        profiles: configured ? [{ id: 'a', name: 'Fast', enabled: true }, { id: 'b', name: 'Deep', enabled: true }] : [],
+        defaults: configured ? { ASK: 'a', INVESTIGATE: 'b' } : {},
+      }),
+    });
+    renderWorkspace();
+    await screen.findByText('Default');
+    await fireEvent.click(screen.getByRole('tab', { name: mode }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Manage LLM profiles' }));
+    expect(await screen.findByText('No LLM profiles configured yet. Create one below.')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'LLM profiles' }));
+
+    configured = true;
+    await fireEvent.click(screen.getByRole('tab', { name: 'Search' }));
+    for (const [tab, name] of [['Ask', 'Fast'], ['Investigate', 'Deep']]) {
+      await fireEvent.click(screen.getByRole('tab', { name: tab }));
+      await waitFor(() => expect((screen.getByLabelText('LLM profile') as HTMLSelectElement).value).toBe(name));
+    }
+  });
+
+  it('explains who can configure missing profiles to a regular user', async () => {
+    stubFetch({
+      list: () => jsonResponse({ collections: [collection('Default')] }),
+      profiles: () => jsonResponse({ profiles: [], defaults: {} }),
+    });
+    render(Workspace, { props: { user: { ...TEST_USER, role: 'USER' } } });
+    await screen.findByText('Default');
+    await fireEvent.click(screen.getByRole('tab', { name: 'Ask' }));
+    expect(await screen.findByText('Ask a server administrator to configure an LLM profile.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Manage LLM profiles' })).toBeNull();
+  });
+
   it('switches the Admin sub-tab between Collections and LLM profiles', async () => {
     stubFetch({ list: () => jsonResponse({ collections: [collection('Default', 2), collection('Nightfall', 0)] }) });
 

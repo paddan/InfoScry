@@ -241,7 +241,7 @@ export type AskHistoryEntry = {
 };
 
 export type InvestigateEvidence = AskEvidence & { locatorLabel: string };
-export type InvestigateMessage = { role: 'user' | 'assistant'; text: string };
+export type InvestigateMessage = { role: 'user' | 'assistant'; text: string; eligibleIds?: string[] };
 export type InvestigateActivity = { name: string; resultCode: string; durationMs: number };
 export type InvestigationSummary = { id: string; createdAt: string; question: string; title: string; promptName: string };
 export type InvestigationHistory = {
@@ -630,21 +630,11 @@ export async function searchCollection(collection: string, query: string, mode: 
   return { ...body, expandedWith: body.expandedWith ?? [], expansionTruncated: body.expansionTruncated ?? false };
 }
 
-export async function askDefaultProfile(): Promise<string> {
-  const body = (await readJson(await fetch('/api/llm/defaults/ASK'))) as { profileName: string };
-  return body.profileName;
-}
-
 /** The Ask answers this collection kept, newest first. */
 export async function listAsks(collectionId: string): Promise<AskHistoryEntry[]> {
   const collection = encodeURIComponent(collectionId);
   const body = (await readJson(await fetch(`/api/collections/${collection}/asks`))) as { asks: AskHistoryEntry[] };
   return body.asks;
-}
-
-export async function listLlmProfilePrices(): Promise<LlmProfilePrice[]> {
-  const body = (await readJson(await fetch('/api/llm/profiles'))) as { profiles: LlmProfilePrice[] };
-  return body.profiles;
 }
 
 /** Full profile list plus the per-role defaults (profile id per role, or null). */
@@ -885,11 +875,6 @@ function parseAskFrame(frame: string): AskEvent | null {
   } catch {
     return null;
   }
-}
-
-export async function investigateDefaultProfile(): Promise<string> {
-  const body = (await readJson(await fetch('/api/llm/defaults/INVESTIGATE'))) as { profileName: string };
-  return body.profileName;
 }
 
 export async function listInvestigations(collectionId: string): Promise<InvestigationSummary[]> {

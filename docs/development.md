@@ -62,14 +62,20 @@ The normal suite builds the frontend and runs JVM and Vitest tests with fake
 providers, redistributable fixtures and temporary data directories. Backend tests
 start a `paradedb/paradedb` container through Testcontainers, one per test JVM,
 and give every data directory a test opens its own database, so Docker or Podman
-must be running. With Podman, point Testcontainers at its socket first:
+must be running. On macOS, Gradle detects the default Podman machine's API
+socket when neither a Docker host nor a context is set and the standard Docker
+sockets are absent. This only affects test JVMs. If the machine is stopped,
+run `podman machine start` before testing.
+
+For a custom Podman machine, set the connection explicitly in the shell that
+runs Gradle (replace `my-machine` with its name):
 
 ```bash
-export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}' my-machine)"
 export TESTCONTAINERS_RYUK_DISABLED=true
 ```
- It excludes
-tests tagged `external`, `model` or `gpu`. Initial dependency installation can
+
+The normal suite excludes tests tagged `external`, `model` or `gpu`. Initial dependency installation can
 require network access; tests do not need a real LLM provider.
 
 For focused backend work, skipping the frontend build (no Node needed; tests

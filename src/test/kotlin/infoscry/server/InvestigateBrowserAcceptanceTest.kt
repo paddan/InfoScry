@@ -79,11 +79,11 @@ class InvestigateBrowserAcceptanceTest {
         FakeOpenAiServer(
             listOf(
                 researchStream(unitId),
-                answerStream("Mira signed the note [S1]."),
+                answerStream("**Mira signed the note** [S1](#source-1)."),
                 FakeOpenAiResponse(body = titleCompletion("The signed note")),
                 // The live reader asks the configured profile for its model catalog before follow-up input.
                 FakeOpenAiResponse(body = """{"data":[{"id":"model"}]}"""),
-                answerStream("The note was signed [S1]."),
+                answerStream("The note was signed (S1)."),
                 answerStream("A third answer [S1]."),
             ),
         ).use { fake ->

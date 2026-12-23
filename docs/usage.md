@@ -368,7 +368,9 @@ preserved.
 
 ## Configure LLM profiles
 
-Open **Admin → LLM profiles** to create, edit or delete a profile. Presets cover
+Server administrators can create, edit or delete shared profiles under
+**Admin → LLM profiles**. In Ask and Investigate, **Manage LLM profiles**
+beside the profile selector opens the same settings. Presets cover
 OpenAI, Anthropic, Ollama, OpenRouter and Custom endpoints. The form lists the
 selected provider's models by itself and fills known context limits, output
 limits and prices when you pick one; fill in unknown values manually.
@@ -393,6 +395,10 @@ A profile identifies the endpoint, model and environment-variable name for its
 API key. The server reads the key from its own environment; the value never
 reaches the browser. You can test a profile and optionally select separate
 defaults for Ask and Investigate. Testing makes real requests to that endpoint.
+
+Each time you open Ask or Investigate, the profile selector refreshes and keeps
+your selection if it is still enabled. Otherwise it selects the default for
+that mode or the first enabled profile if no default is available.
 
 Ask and Investigate send questions and selected source evidence to the chosen
 endpoint, which may be external. See the
@@ -471,6 +477,12 @@ current text.
 
 Reopen stored answers from that collection's conversation history. A default
 profile only preselects a choice; a configured profile must be selected.
+
+Both Ask and Investigate render Markdown in live and saved answers. A source
+reference such as **[S1]** opens the local source even when the answer formats it
+as a Markdown link. Investigate also links standalone source identifiers such
+as **S1** and **(S2/S3)** when the model received those sources for that answer.
+Inline images show their description only.
 
 Citation validation checks identifiers against evidence sent to the model.
 Read the cited passages to assess whether they support the answer's claims.

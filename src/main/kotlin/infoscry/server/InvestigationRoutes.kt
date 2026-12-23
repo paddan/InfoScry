@@ -70,7 +70,7 @@ data class InvestigationSummaryResponse(
 )
 
 @Serializable
-data class InvestigationMessageResponse(val role: String, val text: String)
+data class InvestigationMessageResponse(val role: String, val text: String, val eligibleIds: List<String>? = null)
 
 @Serializable
 data class InvestigationActivityResponse(val name: String, val resultCode: String, val durationMs: Long)
@@ -144,12 +144,37 @@ fun Routing.configureInvestigationRoutes(context: AppContext) {
 
             val messages = context.database.read { connection ->
                 connection.prepareStatement(
-                    "SELECT role, content FROM messages WHERE conversation_id = ? AND role IN ('user', 'assistant') AND (role = 'user' OR (content <> '' AND superseded = 0)) ORDER BY seq",
+                    // appendTurn writes all messages before its model calls. Bound each answer by the
+                    // next user message so another turn cannot grant it access to additional sources.
+                    // Only the final, tool-free request (or its correction) can supply an answer.
+                    """
+                    WITH visible AS (
+                        SELECT role, content, seq, created_at, lead(created_at) OVER (ORDER BY seq) AS next_at
+                        FROM messages WHERE conversation_id = ? AND role IN ('user', 'assistant')
+                        AND (role = 'user' OR (content <> '' AND superseded = 0))
+                    )
+                    SELECT role, content, ARRAY(
+                        SELECT DISTINCT r.evidence_id FROM model_calls c
+                        JOIN request_eligibility r ON r.model_call_id = c.id
+                        WHERE visible.role = 'assistant' AND c.conversation_id = ? AND c.status = 'SUCCEEDED'
+                        AND c.requested_at >= visible.created_at
+                        AND (visible.next_at IS NULL OR c.requested_at < visible.next_at)
+                        AND NOT EXISTS (SELECT 1 FROM tool_calls t WHERE t.model_call_id = c.id)
+                        ORDER BY r.evidence_id
+                    ) AS eligible_ids FROM visible ORDER BY seq
+                    """.trimIndent(),
                 ).use { statement ->
                     statement.setString(1, conversationId)
+                    statement.setString(2, conversationId)
                     statement.executeQuery().use { rows ->
                         buildList {
-                            while (rows.next()) add(InvestigationMessageResponse(rows.getString("role"), rows.getString("content")))
+                            while (rows.next()) {
+                                val role = rows.getString("role")
+                                val ids = if (role == "assistant") {
+                                    (rows.getArray("eligible_ids").array as Array<*>).map { it as String }
+                                } else null
+                                add(InvestigationMessageResponse(role, rows.getString("content"), ids))
+                            }
                         }
                     }
                 }

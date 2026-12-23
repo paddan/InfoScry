@@ -1,12 +1,10 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy } from 'svelte';
   import {
     ApiError,
     cancelInvestigation,
     continueInvestigation,
     getInvestigation,
-    investigateDefaultProfile,
-    listLlmProfilePrices,
     readInvestigationEvents,
     startInvestigation,
     type InvestigateActivity,
@@ -15,6 +13,7 @@
     type InvestigateMessage,
     type LlmProfilePrice,
   } from './api';
+  import MarkdownAnswer from './MarkdownAnswer.svelte';
   import { evidenceSourceLabel } from './evidenceLabel';
   import { DEFAULT_EFFORT_LEVEL, isEffortLevel } from './investigationLimits';
   import type { EffortLevel, ResolvedInvestigationLimits } from './api';
@@ -30,7 +29,6 @@
   export let onOpenSource: (evidence: InvestigateEvidence) => void | Promise<void>;
   export let profile = '';
   export let availableProfiles: LlmProfilePrice[] = [];
-  export let profileStatus = 'Loading profiles…';
   /** The sidebar's per-question limits; each turn sends the snapshot this prop holds at submit. */
   export let effortLevel: EffortLevel = DEFAULT_EFFORT_LEVEL;
   export let onResolvedLimits: (snapshot: { profile: string; effortLevel: EffortLevel; limits: ResolvedInvestigationLimits }) => void = () => {};
@@ -40,8 +38,8 @@
   export let onPromptRefused: () => void = () => {};
 
   let question = '';
-  let prices: LlmProfilePrice[] = [];
-  let messages: InvestigateMessage[] = [];
+  // A later turn must never activate a citation in an earlier answer.
+  let messages: (InvestigateMessage & { sources?: InvestigateEvidence[] })[] = [];
   let evidence: InvestigateEvidence[] = [];
   let activity: InvestigateActivity[] = [];
   let inputTokens = 0;
@@ -63,16 +61,6 @@
   let handledConversationId: string | null = null;
   /** An out-of-contract setting blocks the turn here as well as in the sidebar's own error state. */
   $: limitsProblem = !isEffortLevel(effortLevel);
-
-  async function loadPanel(): Promise<void> {
-    try { if (profile === '') profile = await investigateDefaultProfile(); }
-    catch { profileStatus = 'No default Investigate profile is configured.'; }
-    try {
-      prices = await listLlmProfilePrices();
-      availableProfiles = prices;
-      if (availableProfiles.length === 0) profileStatus = 'No LLM profiles are available.';
-    } catch { profileStatus = 'Could not load LLM profiles.'; }
-  }
 
   /**
    * Show the conversation the page selected. A fresh stream owns the panel while it runs, and a
@@ -110,7 +98,11 @@
       const history = await getInvestigation(panelCollection, id);
       // The page owns the selection; a response for an obsolete id or collection never lands here.
       if (attempt !== historyGeneration || id !== conversationId || panelCollection !== collectionId) return;
-      messages = history.messages;
+      const byId = new Map(history.evidence.map((source) => [source.id, source]));
+      messages = history.messages.map((message) => ({
+        ...message,
+        sources: message.eligibleIds?.flatMap((id) => byId.get(id) ?? []) ?? history.evidence,
+      }));
       evidence = history.evidence;
       activity = history.activity;
       inputTokens = history.inputTokens;
@@ -191,13 +183,14 @@
           if (event.valid) validCitationIds.add(event.id);
         } else if (event.type === 'done') {
           finished = true;
-          messages[answerIndex] = { role: 'assistant', text: event.text };
+          const sources = (event.evidence ?? []).filter((item) => validCitationIds.has(item.id));
+          messages[answerIndex] = { role: 'assistant', text: event.text, sources };
           messages = [...messages];
-          evidence = mergeEvidence(evidence, (event.evidence ?? []).filter((item) => validCitationIds.has(item.id)));
+          evidence = mergeEvidence(evidence, sources);
           if (usage !== null) {
             inputTokens += usage.inputTokens;
             outputTokens += usage.outputTokens;
-            const price = prices.find((item) => item.name === turnProfile);
+            const price = availableProfiles.find((item) => item.name === turnProfile);
             if (price !== undefined) {
               costUsd = (costUsd ?? 0) + (usage.inputTokens * price.inputPricePerMillion + usage.outputTokens * price.outputPricePerMillion) / 1_000_000;
             }
@@ -268,24 +261,9 @@
     return [...byId.values()];
   }
 
-  function answerParts(text: string): { text: string; evidence: InvestigateEvidence | null }[] {
-    const evidenceById = new Map(evidence.map((item) => [item.id, item]));
-    const parts: { text: string; evidence: InvestigateEvidence | null }[] = [];
-    let cursor = 0;
-    for (const match of text.matchAll(/\[S\d+\]/g)) {
-      const index = match.index ?? 0;
-      if (index > cursor) parts.push({ text: text.slice(cursor, index), evidence: null });
-      const id = match[0].slice(1, -1);
-      parts.push({ text: match[0], evidence: evidenceById.get(id) ?? null });
-      cursor = index + match[0].length;
-    }
-    if (cursor < text.length || parts.length === 0) parts.push({ text: text.slice(cursor), evidence: null });
-    return parts;
-  }
-
   function estimatedCost(): string | null {
     if (costUsd !== null) return `$${costUsd.toFixed(4)}`;
-    const price = prices.find((item) => item.name === profile);
+    const price = availableProfiles.find((item) => item.name === profile);
     if (price === undefined || (inputTokens === 0 && outputTokens === 0)) return null;
     const cost = (inputTokens * price.inputPricePerMillion + outputTokens * price.outputPricePerMillion) / 1_000_000;
     return `$${cost.toFixed(4)}`;
@@ -307,7 +285,6 @@
     return describe(failure);
   }
 
-  onMount(loadPanel);
   onDestroy(() => activeControllers.forEach((streamController) => streamController.abort()));
 </script>
 
@@ -319,7 +296,7 @@
       <li class:assistant={message.role === 'assistant'}>
         <strong>{message.role === 'user' ? 'You' : 'InfoScry'}</strong>
         {#if message.role === 'assistant'}
-          <div class="answer">{#each answerParts(message.text) as part, partIndex (`${partIndex}-${part.text}`)}{#if part.evidence !== null}<button class="citation" type="button" title={evidenceSourceLabel(part.evidence)} aria-label={`Open source ${part.text.slice(1, -1)}, ${evidenceSourceLabel(part.evidence)}`} onclick={() => onOpenSource(part.evidence!)}>{part.text}</button>{:else}{part.text}{/if}{/each}</div>
+          <MarkdownAnswer text={message.text} allowBareIds evidence={message.sources ?? []} {onOpenSource} />
         {:else}<p>{message.text}</p>{/if}
       </li>
     {/each}
@@ -353,10 +330,10 @@
 
 <style>
   section { margin-top: 2rem; }
-  .messages { display: grid; gap: 0.75rem; list-style: none; margin: 1rem 0; padding: 0; }
+  .messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; list-style: none; margin: 1rem 0; padding: 0; }
   .messages li { border-left: 2px solid #dedede; padding: 0.25rem 0 0.25rem 0.75rem; }
   .messages li.assistant { border-color: #8aa0b8; }
-  .messages p, .answer { line-height: 1.55; margin: 0.35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .messages p { line-height: 1.55; margin: 0.35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .citation { background: transparent; border: 0; color: #1558a6; cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }
   form { display: grid; gap: 0.5rem; grid-template-columns: minmax(0, 1fr) auto auto; margin-top: 0.75rem; }
   label, textarea { grid-column: 1 / -1; }

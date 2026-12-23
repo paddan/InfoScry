@@ -378,7 +378,7 @@ async function scenarioAskOldCitation(page) {
   await page.locator('#panel-ask button[type="submit"]').click();
   const citation = page.locator('#panel-ask button.citation[aria-label^="Open source"]');
   await citation.waitFor({ timeout: 30_000 });
-  assert((await page.locator('[aria-label="Answer"]').textContent()).includes('page one'), 'Ask shows its cited answer');
+  assert(await page.locator('#panel-ask .answer strong').textContent() === 'page one', 'Ask formats its cited answer');
   const answerLayouts = [];
   for (const width of [390, 1024, 1440, 1920]) {
     await page.setViewportSize({ width, height: 900 });

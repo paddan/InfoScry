@@ -9,8 +9,6 @@ import { ApiError, type AskEvent, type AskHistoryEntry } from './api';
  * reports the stored conversation id the completion event named.
  */
 const api = vi.hoisted(() => ({
-  askDefaultProfile: vi.fn(async () => 'local-cheap'),
-  listLlmProfilePrices: vi.fn(async () => [{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }]),
   startAsk: vi.fn(),
   readAskEvents: vi.fn(),
 }));
@@ -24,8 +22,6 @@ vi.mock('./api', () => ({
       this.code = code;
     }
   },
-  askDefaultProfile: api.askDefaultProfile,
-  listLlmProfilePrices: api.listLlmProfilePrices,
   startAsk: api.startAsk,
   readAskEvents: api.readAskEvents,
 }));
@@ -50,20 +46,37 @@ const stored: AskHistoryEntry = {
   costUsd: 0.0001,
 };
 
+const profileProps = {
+  askProfile: 'local-cheap',
+  availableProfiles: [{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }],
+};
+
 describe('Ask panel', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    api.askDefaultProfile.mockResolvedValue('local-cheap');
-    api.listLlmProfilePrices.mockResolvedValue([{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }]);
   });
 
   afterEach(cleanup);
+
+  it('formats a saved Ask answer and opens local citations instead of model-provided URLs', async () => {
+    const onOpenSource = vi.fn();
+    const answer = '## Summary\n\n**Signed** [S2](https://example.org/source) and [notes](https://example.org/notes).';
+    render(AskPanel, {
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: 'ask-1', entries: [{ ...stored, answer }], onOpenSource },
+    });
+    expect(screen.getByRole('heading', { name: 'Summary' })).toBeTruthy();
+    expect(screen.getByText('Signed').tagName).toBe('STRONG');
+    expect(screen.getByRole('link', { name: 'notes' }).getAttribute('href')).toBe('https://example.org/notes');
+    expect(screen.queryByRole('link', { name: 'S2' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /Open source S2/ }));
+    expect(onOpenSource).toHaveBeenCalledWith(expect.objectContaining({ unitId: 'unit-2' }));
+  });
 
   it('replays the stored answer the page selected, with its source, tokens and cost', async () => {
     const onOpenSource = vi.fn();
 
     render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onOpenSource },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onOpenSource },
     });
 
     expect(await screen.findByText(/Mira signed it/)).toBeTruthy();
@@ -81,7 +94,7 @@ describe('Ask panel', () => {
 
   it('shows the compose state when the page opens no conversation', async () => {
     const { rerender } = render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onOpenSource: vi.fn() },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onOpenSource: vi.fn() },
     });
     expect(await screen.findByText(/Mira signed it/)).toBeTruthy();
 
@@ -104,7 +117,7 @@ describe('Ask panel', () => {
     const onAnswerFinished = vi.fn();
 
     const { rerender } = render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: null, entries: [], onAnswerStored, onAnswerFinished, onOpenSource: vi.fn() },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: null, entries: [], onAnswerStored, onAnswerFinished, onOpenSource: vi.fn() },
     });
     await fireEvent.input(await screen.findByLabelText('Question'), { target: { value: 'Who signed it?' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
@@ -133,7 +146,7 @@ describe('Ask panel', () => {
     )());
 
     render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: null, entries: [], onOpenSource: vi.fn() },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: null, entries: [], onOpenSource: vi.fn() },
     });
     await fireEvent.input(await screen.findByLabelText('Question'), { target: { value: 'What happened?' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
@@ -155,7 +168,7 @@ describe('Ask panel', () => {
     const onAnswerStored = vi.fn();
 
     render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: null, entries: [], onAnswerStored, onAnswerFinished, onOpenSource: vi.fn() },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: null, entries: [], onAnswerStored, onAnswerFinished, onOpenSource: vi.fn() },
     });
     await fireEvent.input(await screen.findByLabelText('Question'), { target: { value: 'Who signed it?' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
@@ -182,7 +195,7 @@ describe('Ask panel', () => {
     })());
     const onAskStarted = vi.fn();
     const { rerender } = render(AskPanel, {
-      props: { collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onAskStarted, onOpenSource: vi.fn() },
+      props: { ...profileProps, collectionId: 'collection-1', conversationId: 'ask-1', entries: [stored], onAskStarted, onOpenSource: vi.fn() },
     });
     expect(await screen.findByLabelText('Stored question')).toBeTruthy();
 
@@ -204,7 +217,7 @@ describe('Ask panel', () => {
     api.startAsk.mockResolvedValue(new Response());
     api.readAskEvents.mockReturnValue(events({ type: 'done', text: 'Plain answer.', evidence: [], conversationId: 'ask-2' })());
 
-    render(AskPanel, { props: { collectionId: 'collection-1', prompt: 'p-board', onOpenSource: vi.fn() } });
+    render(AskPanel, { props: { ...profileProps, collectionId: 'collection-1', prompt: 'p-board', onOpenSource: vi.fn() } });
     await fireEvent.input(screen.getByLabelText('Question'), { target: { value: 'Who signed it?' } });
     const ask = screen.getByRole('button', { name: 'Ask' }) as HTMLButtonElement;
     await waitFor(() => expect(ask.disabled).toBe(false));
@@ -218,7 +231,7 @@ describe('Ask panel', () => {
     api.startAsk.mockResolvedValue(new Response());
     api.readAskEvents.mockReturnValue(events({ type: 'error', code: 'INVALID_REQUEST', message: 'the chosen prompt is no longer available' })());
 
-    render(AskPanel, { props: { collectionId: 'collection-1', prompt: 'p-gone', onOpenSource: vi.fn(), onPromptRefused } });
+    render(AskPanel, { props: { ...profileProps, collectionId: 'collection-1', prompt: 'p-gone', onOpenSource: vi.fn(), onPromptRefused } });
     await fireEvent.input(screen.getByLabelText('Question'), { target: { value: 'Who?' } });
     const ask = screen.getByRole('button', { name: 'Ask' }) as HTMLButtonElement;
     await waitFor(() => expect(ask.disabled).toBe(false));
@@ -232,7 +245,7 @@ describe('Ask panel', () => {
     const onPromptRefused = vi.fn();
     api.startAsk.mockRejectedValue(new ApiError('INVALID_REQUEST', 'the chosen prompt is no longer available', 400));
 
-    render(AskPanel, { props: { collectionId: 'collection-1', prompt: 'p-gone', onOpenSource: vi.fn(), onPromptRefused } });
+    render(AskPanel, { props: { ...profileProps, collectionId: 'collection-1', prompt: 'p-gone', onOpenSource: vi.fn(), onPromptRefused } });
     await fireEvent.input(screen.getByLabelText('Question'), { target: { value: 'Who?' } });
     const ask = screen.getByRole('button', { name: 'Ask' }) as HTMLButtonElement;
     await waitFor(() => expect(ask.disabled).toBe(false));

@@ -8,8 +8,6 @@ import { ApiError, type InvestigateEvent } from './api';
  * shows its body, streams follow-ups into it, and the `New conversation` id (null) resets it.
  */
 const api = vi.hoisted(() => ({
-  investigateDefaultProfile: vi.fn(async () => 'local-cheap'),
-  listLlmProfilePrices: vi.fn(async () => [{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }]),
   getInvestigation: vi.fn(async () => null as unknown),
   startInvestigation: vi.fn(),
   continueInvestigation: vi.fn(),
@@ -26,8 +24,6 @@ vi.mock('./api', () => ({
       this.code = code;
     }
   },
-  investigateDefaultProfile: api.investigateDefaultProfile,
-  listLlmProfilePrices: api.listLlmProfilePrices,
   getInvestigation: api.getInvestigation,
   startInvestigation: api.startInvestigation,
   continueInvestigation: api.continueInvestigation,
@@ -40,6 +36,8 @@ const events = (...items: InvestigateEvent[]) => async function* () {
 };
 
 const props = {
+  profile: 'local-cheap',
+  availableProfiles: [{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }],
   collectionId: 'collection-1',
   conversationId: null as string | null,
   onConversationStarted: vi.fn(),
@@ -50,12 +48,74 @@ const props = {
 describe('Investigate panel', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    api.investigateDefaultProfile.mockResolvedValue('local-cheap');
-    api.listLlmProfilePrices.mockResolvedValue([{ name: 'local-cheap', inputPricePerMillion: 1, outputPricePerMillion: 2 }]);
     api.getInvestigation.mockResolvedValue(null);
   });
 
   afterEach(cleanup);
+
+  it('opens bare, grouped and slash-separated source IDs in saved prose but leaves unrelated tokens alone', async () => {
+    const source = { documentId: 'd', locator: {}, locatorLabel: 'Page 1', documentTitle: 'Note' };
+    api.getInvestigation.mockResolvedValue({
+      id: 'plain',
+      messages: [{ role: 'assistant', eligibleIds: ['S1', 'S2'], text: 'See S1, (S2/S1), **S2** and [S1, S2]. AS1 S1a ÅS1 S1ö `S1` S99.' }],
+      evidence: [{ ...source, id: 'S1', unitId: 'one' }, { ...source, id: 'S2', unitId: 'two' }, { ...source, id: 'S99', unitId: 'later' }],
+      inputTokens: 0, outputTokens: 0, activity: [],
+    });
+    const { container } = render(InvestigatePanel, { props: { ...props, conversationId: 'plain' } });
+    const links = await screen.findAllByRole('button', { name: /Open source/ });
+    expect(links.map((button) => button.textContent)).toEqual(['S1', 'S2', 'S1', 'S2', 'S1', 'S2']);
+    expect(container.querySelector('.answer')?.textContent).toContain('(S2/S1)');
+    await fireEvent.click(links[1]);
+    expect(props.onOpenSource).toHaveBeenCalledWith(expect.objectContaining({ unitId: 'two' }));
+  });
+
+  it('renders Markdown in saved answers with working citations and inert HTML and images', async () => {
+    api.getInvestigation.mockResolvedValue({
+      id: 'markdown',
+      messages: [
+        { role: 'user', text: '**Question**' },
+        { role: 'assistant', text: [
+          '## Findings', '', '- **Mira** signed [S2](#source-2)', '- `[S2]`', '',
+          '| Year |', '| --- |', '| 1920 |', '',
+          '<img src=x onerror=alert(1)>', '', '![pixel](https://example.org/pixel) [bad](javascript:alert(1))',
+        ].join('\n') },
+      ],
+      evidence: [{ id: 'S2', documentId: 'doc-2', unitId: 'unit-2', locator: {}, locatorLabel: 'Page 8', documentTitle: 'Notes.pdf' }],
+      inputTokens: 0, outputTokens: 0, activity: [],
+    });
+    const { container } = render(InvestigatePanel, { props: { ...props, conversationId: 'markdown' } });
+    expect(await screen.findByRole('heading', { name: 'Findings' })).toBeTruthy();
+    expect(screen.getByText('**Question**')).toBeTruthy();
+    expect(container.querySelector('ul li strong')?.textContent).toBe('Mira');
+    expect(screen.getByRole('cell', { name: '1920' })).toBeTruthy();
+    expect(container.querySelector('code')?.textContent).toBe('[S2]');
+    expect(container.querySelector('img, a')).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: /Open source S2/ }));
+    expect(props.onOpenSource).toHaveBeenCalledWith(expect.objectContaining({ id: 'S2' }));
+  });
+
+  it('formats streamed Markdown before completion and activates only confirmed sources', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => { finish = resolve; });
+    api.startInvestigation.mockResolvedValue(new Response());
+    api.readInvestigationEvents.mockReturnValue((async function* () {
+      yield { type: 'started', id: 'markdown' };
+      yield { type: 'delta', text: '**Result' };
+      yield { type: 'delta', text: '** [S1]' };
+      await gate;
+      yield { type: 'citation', id: 'S1', valid: true };
+      yield { type: 'done', text: '**Result** [S1]', evidence: [
+        { id: 'S1', documentId: 'doc-1', unitId: 'unit-1', locator: {}, locatorLabel: 'Page 4', documentTitle: 'Treaty.pdf' },
+      ] };
+    })());
+    render(InvestigatePanel, { props });
+    await fireEvent.input(await screen.findByLabelText('Investigate question'), { target: { value: 'Summarize' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Investigate' }));
+    expect((await screen.findByText('Result')).tagName).toBe('STRONG');
+    expect(screen.queryByRole('button', { name: /Open source S1/ })).toBeNull();
+    finish();
+    expect(await screen.findByRole('button', { name: /Open source S1/ })).toBeTruthy();
+  });
 
   it('creates once, then continues the same persisted conversation without replaying old deltas', async () => {
     api.startInvestigation.mockResolvedValue(new Response());

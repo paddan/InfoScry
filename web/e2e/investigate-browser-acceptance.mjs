@@ -276,6 +276,8 @@ const scenarios = {
     await submit(page, 'Who signed the note?', { answer: 'Mira signed the note' });
     await waitForHistoryTitle(page, 'The signed note');
     assert((await answerTexts(page)).length === 1, 'the first question must expose one answer');
+    assert(await page.locator('#panel-investigate .answer strong').textContent() === 'Mira signed the note', 'Investigate renders Markdown');
+    assert(await page.locator('#panel-investigate .answer button.citation').isVisible(), 'Investigate exposes an inline source');
     await restoreCitationToOlderReading(page);
     await assertInvestigateMainGeometry(page);
     await openSourceFromCitation(page);
@@ -283,6 +285,8 @@ const scenarios = {
 
     await submit(page, 'When was it signed?', { answer: 'The note was signed' });
     assert((await answerTexts(page)).length === 2, 'the follow-up must add one answer');
+    const bare = page.locator('#panel-investigate .answer').nth(1).locator('button.citation');
+    assert(await bare.textContent({ timeout: 5000 }) === 'S1', 'a bare source ID in a follow-up is clickable');
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.click('#tab-investigate');
@@ -293,6 +297,8 @@ const scenarios = {
     );
     assert((await answerTexts(page)).length === 2, 'reopening must restore both adopted answers');
 
+    assert(await page.locator('#panel-investigate .answer strong').isVisible(), 'saved Markdown survives reload');
+    assert(await page.locator('#panel-investigate .answer button.citation').count() === 2, 'both saved citations are linked');
     await submit(page, 'Any third fact?', { answer: 'A third answer' });
     assert((await answerTexts(page)).length === 3, 'a follow-up after reopening must add exactly one answer');
     // A missing favicon is not a product failure; every other console error is.

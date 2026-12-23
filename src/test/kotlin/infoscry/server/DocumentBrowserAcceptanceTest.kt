@@ -116,7 +116,7 @@ class DocumentBrowserAcceptanceTest {
 
     @Test
     fun `Ask displays a citation and opens its superseded revision without a live pager`() {
-        FakeOpenAiServer(listOf(answerStream("The archive states this on page one [S1]."), titleCompletion("Page one"))).use { fake ->
+        FakeOpenAiServer(listOf(answerStream("The archive states this on **page one** [S1]."), titleCompletion("Page one"))).use { fake ->
             startServer()
             createAskProfile(fake.url)
             publishCopyOfActiveRevision()
