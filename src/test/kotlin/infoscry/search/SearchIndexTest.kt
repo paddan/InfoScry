@@ -187,6 +187,32 @@ class SearchIndexTest {
         }
     }
 
+    @Test
+    fun `a slash is plain text, not the start of a regular expression`() {
+        openIndex().let { index ->
+            runBlocking {
+                index.replaceDocument(
+                    chunksFor(DOCUMENT, listOf("prop. 2010/11 om skolan", "prop. 2011/12 om vården", "och/eller")),
+                )
+            }
+            fun texts(query: String) = index.searchKeyword(COLLECTION, query, limit = 10).map { it.text }.toSet()
+
+            assertEquals(setOf("prop. 2010/11 om skolan"), texts("+2010/11"))
+            assertEquals(
+                setOf("prop. 2010/11 om skolan", "prop. 2011/12 om vården"),
+                texts("2010/11 jämfört med 2011/12"),
+                "two slashes do not turn the text between them into a pattern",
+            )
+            assertEquals(
+                setOf("prop. 2010/11 om skolan"),
+                texts("hem/skolan in/hemma"),
+                "a word between two slashes is still searched",
+            )
+            assertEquals(setOf("och/eller"), texts("och/eller"))
+            assertEquals(setOf("prop. 2010/11 om skolan"), texts("\"prop. 2010/11\""))
+        }
+    }
+
     private fun glossaryOf(collection: CollectionId, vararg terms: infoscry.glossary.GlossaryTermInput) =
         infoscry.glossary.Glossary(
             collection,

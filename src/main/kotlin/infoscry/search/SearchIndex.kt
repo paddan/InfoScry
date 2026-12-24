@@ -558,15 +558,17 @@ class SearchIndex(
     }
 
     /**
-     * [queryText] with the two reserved characters that ordinary prose uses escaped: every unescaped `:`,
+     * [queryText] with the reserved characters that ordinary prose uses escaped: every unescaped `:`,
      * because the only searchable field is the text field and `1962:700` or `SFS 2010:800` would otherwise
-     * name a field `1962`; and every unescaped `?` that ends a word, because a question such as
-     * `… av unga?` would otherwise search `unga` plus one character. A `?` inside a word (`u?ga`) stays a
-     * single-character wildcard; phrases, `*`, `+/-` and `AND/OR/NOT` are untouched.
+     * name a field `1962`; every unescaped `/`, because the text between two of them (`prop. 2010/11 och
+     * 2011/12`, `och/eller in/ut`) would otherwise be one regular expression; and every unescaped `?` that ends a word,
+     * because a question such as `… av unga?` would otherwise search `unga` plus one character. A `?` inside a
+     * word (`u?ga`) stays a single-character wildcard; phrases, `*`, `+/-` and `AND/OR/NOT` are untouched.
      */
     private fun asPlainText(queryText: String): String =
         PLAIN_TRAILING_QUESTION_MARKS.replace(queryText) { "\\?".repeat(it.value.length) }
             .let { escaped -> PLAIN_COLON.replace(escaped) { "\\:" } }
+            .let { escaped -> PLAIN_SLASH.replace(escaped) { "\\/" } }
 
     /** Parses a user query, falling back to the parser's own escaping when the input is not valid syntax. */
     private fun parseSafely(queryText: String): Query = try {
@@ -597,6 +599,7 @@ class SearchIndex(
         private const val MAX_EF_SEARCH: Int = 1_000
 
         private val PLAIN_COLON = Regex("""(?<!\\):""")
+        private val PLAIN_SLASH = Regex("""(?<!\\)/""")
         private val PLAIN_TRAILING_QUESTION_MARKS = Regex("""(?<!\\)\?+(?![\p{L}\p{N}])""")
 
         private val LOCATOR_JSON = Json { ignoreUnknownKeys = true }
