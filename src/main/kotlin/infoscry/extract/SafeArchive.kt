@@ -461,9 +461,11 @@ class SafeArchive private constructor(
  * are refused here rather than filtered afterwards, because there is no safe way to look at the resolved
  * content of an entity that should never have been resolved.
  *
- * A DOCTYPE declaration is refused whole. No format this pipeline reads needs one, an internal entity
- * subset is how expansion bombs are written, and a document refused for it is a document whose reason a
- * person can read rather than a parse that quietly pulls in a file.
+ * A DOCTYPE that only names a DTD is accepted and the DTD is never loaded: nearly every EPUB 2 table of
+ * contents (NCX) carries the standard one. A DOCTYPE with declarations of its own (an internal subset) is
+ * refused whole. No format this pipeline reads needs one, it is how expansion bombs are written, and a
+ * document refused for it is a document whose reason a person can read rather than a parse that quietly
+ * pulls in a file.
  */
 internal object SafeXml {
 
@@ -472,7 +474,7 @@ internal object SafeXml {
         val factory = DocumentBuilderFactory.newInstance()
         try {
             factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
-            factory.setFeature(DISALLOW_DOCTYPE, true)
+            factory.setFeature(LOAD_EXTERNAL_DTD, false)
             factory.setFeature(EXTERNAL_GENERAL_ENTITIES, false)
             factory.setFeature(EXTERNAL_PARAMETER_ENTITIES, false)
             factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
@@ -485,7 +487,7 @@ internal object SafeXml {
             // useful than parsing anyway.
             throw IllegalStateException("this XML parser cannot be hardened against external entities", unsupported)
         }
-        return try {
+        val document = try {
             factory.newDocumentBuilder().parse(ByteArrayInputStream(bytes))
         } catch (failure: Exception) {
             throw ArchiveRefusedException(
@@ -494,9 +496,14 @@ internal object SafeXml {
                 failure,
             )
         }
+        if (document.doctype?.internalSubset != null) {
+            throw ArchiveRefusedException(DOCUMENT_UNREADABLE_CODE, "the document's markup declares its own entities")
+        }
+        return document
     }
 
-    private const val DISALLOW_DOCTYPE: String = "http://apache.org/xml/features/disallow-doctype-decl"
+    private const val LOAD_EXTERNAL_DTD: String =
+        "http://apache.org/xml/features/nonvalidating/load-external-dtd"
     private const val EXTERNAL_GENERAL_ENTITIES: String =
         "http://xml.org/sax/features/external-general-entities"
     private const val EXTERNAL_PARAMETER_ENTITIES: String =

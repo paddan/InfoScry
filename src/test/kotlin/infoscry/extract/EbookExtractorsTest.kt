@@ -110,6 +110,47 @@ class EbookExtractorsTest {
     }
 
     @Test
+    fun `an EPUB 2 book whose NCX names its standard DTD keeps its chapter names`() = runBlocking {
+        val probe = probe()
+        val book = managedEpub(
+            replacing = "OEBPS/content.opf" to """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bookid">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:title>${EbookFixtureGenerator.TITLE}</dc:title>
+                    <dc:identifier id="bookid">${EbookFixtureGenerator.IDENTIFIER}</dc:identifier>
+                  </metadata>
+                  <manifest>
+                    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                    <item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine toc="ncx"><itemref idref="c1"/></spine>
+                </package>
+            """.trimIndent(),
+            adding = { zip ->
+                zip.putNextEntry(ZipEntry("OEBPS/toc.ncx"))
+                zip.write(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">
+                    <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+                      <navMap><navPoint id="n1" playOrder="1">
+                        <navLabel><text>Kapitel ett enligt innehållet</text></navLabel>
+                        <content src="chapter1.xhtml"/>
+                      </navPoint></navMap>
+                    </ncx>
+                    """.trimIndent().toByteArray(StandardCharsets.UTF_8),
+                )
+                zip.closeEntry()
+            },
+        )
+
+        val events = collect(EpubExtractor(EbookOcrSpy().seam), inputFor(book, probe), probe)
+
+        assertEquals(setOf("Kapitel ett enligt innehållet"), textSections(events).map { it.chapter }.toSet())
+    }
+
+    @Test
     fun `a chapter with a nested heading becomes two citable sections`() = runBlocking {
         val probe = probe()
 

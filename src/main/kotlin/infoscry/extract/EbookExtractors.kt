@@ -83,7 +83,7 @@ internal fun ebookImageKey(spineIndex: Int): String =
  *
  * - **The container is a stranger's.** Everything is read through [SafeArchive], which refuses a book whose
  *   entries would be written outside the artifact root or whose expansion is unbounded, and every XML parse
- *   goes through [SafeXml], which refuses a DOCTYPE rather than letting an external entity reach a file.
+ *   goes through [SafeXml], which never loads a DTD and refuses a document that declares its own entities.
  * - **A chapter with no text is read by a tool.** A scanned chapter, a comic page, a facsimile — the markup
  *   holds a picture and nothing else, and the only way its content becomes searchable is the OCR path the
  *   rest of this pipeline uses: the same seam, the same languages, the same artifact layout.

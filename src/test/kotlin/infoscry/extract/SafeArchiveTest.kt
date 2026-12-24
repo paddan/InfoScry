@@ -260,6 +260,29 @@ class SafeArchiveTest {
     }
 
     @Test
+    fun `a document that only names its standard DTD is parsed without fetching it`() {
+        val dtd = directory.resolve("ncx.dtd")
+        Files.writeString(dtd, "<!ATTLIST ncx leaked CDATA 'FROM-THE-DTD'>")
+        val markup = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "${dtd.toUri()}">
+            <ncx><text>Första kapitlet</text></ncx>
+        """.trimIndent()
+
+        val document = SafeXml.parse(markup.toByteArray(StandardCharsets.UTF_8))
+
+        assertEquals("Första kapitlet", document.documentElement.textContent)
+        assertEquals("", document.documentElement.getAttribute("leaked"), "the DTD was read")
+    }
+
+    @Test
+    fun `an entity declared inside the document is refused even without an external one`() {
+        val markup = """<!DOCTYPE root [ <!ENTITY a "aaaa"> ]><root>&a;</root>"""
+
+        assertFailsWith<ArchiveRefusedException> { SafeXml.parse(markup.toByteArray(StandardCharsets.UTF_8)) }
+    }
+
+    @Test
     fun `a document without a doctype is parsed`() {
         val markup = """<?xml version="1.0" encoding="UTF-8"?><root><child>text</child></root>"""
 
