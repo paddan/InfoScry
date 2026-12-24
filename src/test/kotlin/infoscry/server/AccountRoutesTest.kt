@@ -134,6 +134,33 @@ class AccountRoutesTest {
     }
 
     @Test
+    fun `behind a trusted proxy one client's failed sign-ins do not lock out the others`() = runBlocking {
+        harness.close()
+        harness = ApiTestServer(dataDir, settings = ServerSettings(port = 0, trustedProxies = setOf("127.0.0.1")))
+
+        assertEquals(HttpStatusCode.TooManyRequests, statusAfterFailuresFrom("203.0.113.7", then = "203.0.113.7"))
+        assertEquals(HttpStatusCode.OK, signInFrom("198.51.100.4", harness.admin.username, TestAccounts.PASSWORD))
+    }
+
+    @Test
+    fun `without a trusted proxy a forwarded address is ignored, so it cannot be used to get around the limit`() = runBlocking {
+        assertEquals(HttpStatusCode.TooManyRequests, statusAfterFailuresFrom("203.0.113.7", then = "198.51.100.4"))
+    }
+
+    /** Fills the limit of one client address, with a new username each time, and signs in from [then]. */
+    private suspend fun statusAfterFailuresFrom(address: String, then: String): HttpStatusCode {
+        repeat(50) { signInFrom(address, "nobody$it", "wrong password") }
+        return signInFrom(then, harness.admin.username, TestAccounts.PASSWORD)
+    }
+
+    private suspend fun signInFrom(address: String, username: String, password: String): HttpStatusCode =
+        harness.client.post("${harness.url}/api/auth/sign-in") {
+            header("X-Forwarded-For", address)
+            contentType(ContentType.Application.Json)
+            setBody(ApiJson.encodeToString(SignInRequest(username, password)))
+        }.status
+
+    @Test
     fun `signing out ends the session and signing out twice answers 204`() = runBlocking {
         val browser = signIn(harness.admin.username)
 

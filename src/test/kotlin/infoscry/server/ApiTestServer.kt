@@ -72,6 +72,9 @@ internal class ApiTestServer(
     rescanEmbedder: (() -> Boolean)? = null,
     /** The embedder a restore re-embeds with, for the tests that restore a revision without the pinned model. */
     restoreEmbedder: (() -> infoscry.embedding.DocumentEmbedder?)? = null,
+    // Port 0 lets the operating system choose, so a test never collides with another server — including
+    // a second server started inside the same test to observe how maintenance excludes it.
+    settings: ServerSettings = ServerSettings(port = 0),
 ) : AutoCloseable {
 
     val context: AppContext = AppContext.open(
@@ -84,12 +87,10 @@ internal class ApiTestServer(
         restoreEmbedder,
     )
 
-    // Port 0 lets the operating system choose, so a test never collides with another server — including
-    // a second server started inside the same test to observe how maintenance excludes it.
     val server: RunningServer = runBlocking {
         startServer(
             context,
-            ServerSettings(port = 0),
+            settings,
             jobEventIdleDeadlineMillis = jobEventIdleDeadlineMillis,
         )
     }

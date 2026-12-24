@@ -116,7 +116,10 @@ fun Routing.configureAccountRoutes(accounts: infoscry.account.AccountService, se
                 accounts.signIn(
                     request.username,
                     request.password,
-                    clientAddress = call.request.local.remoteAddress,
+                    clientAddress = settings.clientAddress(
+                        peer = call.request.local.remoteAddress,
+                        forwardedFor = call.request.headers.getAll(HttpHeaders.XForwardedFor).orEmpty(),
+                    ),
                     userAgent = call.request.headers[HttpHeaders.UserAgent],
                 )
             } catch (limited: infoscry.account.SignInRateLimitedException) {

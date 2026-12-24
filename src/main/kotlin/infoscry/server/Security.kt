@@ -14,6 +14,7 @@ import io.ktor.server.application.call
 import io.ktor.server.request.httpMethod
 import io.ktor.server.request.path
 import io.ktor.util.AttributeKey
+import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
 
@@ -29,15 +30,40 @@ const val SESSION_COOKIE = "infoscry_session"
  * [publicOrigin] is `INFOSCRY_PUBLIC_ORIGIN` when it is set (for example `https://archive.example.org` behind
  * a reverse proxy that terminates TLS); it decides the `Host` and `Origin` headers that are accepted besides
  * loopback ones, and whether cookies are `Secure`.
+ *
+ * [trustedProxies] is `INFOSCRY_TRUSTED_PROXIES`: the IP addresses of the reverse proxies whose
+ * `X-Forwarded-For` is believed. It is empty by default, because anyone who reaches the server directly can
+ * write that header.
  */
 data class ServerSettings(
     val host: String = LOOPBACK_HOST,
     val port: Int = DEFAULT_PORT,
     val publicOrigin: String? = null,
+    val trustedProxies: Set<String> = emptySet(),
 ) {
+
     init {
         require(port in 0..MAX_PORT) { "port must be between 0 and $MAX_PORT, was $port" }
         publicOrigin?.let(::requireOrigin)
+        trustedProxies.forEach { proxy ->
+            requireNotNull(addressOf(proxy)) { "INFOSCRY_TRUSTED_PROXIES must be IP addresses separated by ',', was '$proxy'" }
+        }
+    }
+
+    private val trustedAddresses: Set<InetAddress> = trustedProxies.mapNotNull(::addressOf).toSet()
+
+    /**
+     * The address of the client behind [peer], the other end of the connection.
+     *
+     * Each proxy appends the address it was called from, so [forwardedFor] is read from its end: the first
+     * address that is not a trusted proxy is the client, and whatever stands before it is only the client's own
+     * claim. A [peer] that is not a trusted proxy is the client itself.
+     */
+    internal fun clientAddress(peer: String, forwardedFor: List<String>): String {
+        if (addressOf(peer) !in trustedAddresses) return peer
+        val client = forwardedFor.flatMap { it.split(',') }.map { addressOf(it.trim()) }
+            .lastOrNull { it == null || it !in trustedAddresses }
+        return client?.hostAddress ?: peer
     }
 
     /** Whether cookies need the `Secure` attribute: the browser reaches the server over HTTPS. */
@@ -48,7 +74,10 @@ data class ServerSettings(
 
     companion object {
 
-        /** `INFOSCRY_BIND` (`host:port`) and `INFOSCRY_PUBLIC_ORIGIN`; [portOverride] wins over the bound port. */
+        /**
+         * `INFOSCRY_BIND` (`host:port`), `INFOSCRY_PUBLIC_ORIGIN` and `INFOSCRY_TRUSTED_PROXIES`; [portOverride]
+         * wins over the bound port.
+         */
         fun fromEnvironment(environment: Map<String, String> = System.getenv(), portOverride: Int? = null): ServerSettings {
             val bind = environment["INFOSCRY_BIND"]?.trim()?.takeIf { it.isNotEmpty() }
             val (host, port) = if (bind == null) {
@@ -61,8 +90,12 @@ data class ServerSettings(
                 bind.substring(0, separator).removePrefix("[").removeSuffix("]") to parsedPort
             }
             val origin = environment["INFOSCRY_PUBLIC_ORIGIN"]?.trim()?.trimEnd('/')?.takeIf { it.isNotEmpty() }
-            return ServerSettings(host = host, port = portOverride ?: port, publicOrigin = origin)
+            val proxies = environment["INFOSCRY_TRUSTED_PROXIES"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            return ServerSettings(host = host, port = portOverride ?: port, publicOrigin = origin, trustedProxies = proxies.toSet())
         }
+
+        /** [text] as an address, or `null` when it is not an address literal; no name is ever looked up. */
+        private fun addressOf(text: String): InetAddress? = runCatching { InetAddress.ofLiteral(text) }.getOrNull()
 
         private fun requireOrigin(origin: String) {
             val uri = runCatching { URI(origin) }.getOrNull()
