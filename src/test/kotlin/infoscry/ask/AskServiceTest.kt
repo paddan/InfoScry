@@ -80,6 +80,24 @@ class AskServiceTest {
     }
 
     @Test
+    fun `an answer cut off at the output limit is shown and saved as cut off`() = runBlocking {
+        val note = infoscry.llm.TruncatedAnswer.NOTE
+        listOf(
+            ScriptedProvider(listOf(LlmEvent.TextDelta("half [S1]"), LlmEvent.Truncated, LlmEvent.Completed), LlmCompletion("unused")) to "half [S1]$note",
+            ScriptedProvider(listOf(LlmEvent.TextDelta("half [S9]"), LlmEvent.Truncated, LlmEvent.Completed), LlmCompletion("half [S1]")) to "half [S1]$note",
+            ScriptedProvider(listOf(LlmEvent.TextDelta("whole [S9]"), LlmEvent.Completed), LlmCompletion("who", truncated = true)) to "who$note",
+        ).forEach { (provider, expected) ->
+            var saved: String? = null
+            val service = service(CapturedSearch(listOf(hit())), provider) { _, answer, _, _, _, _, _ -> saved = answer; "id" }
+
+            val events = service.ask(request()).toList()
+
+            assertEquals(expected, assertIs<AskEvent.Done>(events.last()).answer)
+            assertEquals(expected, saved)
+        }
+    }
+
+    @Test
     fun `blank question makes no search provider or persistence call`() = runBlocking {
         val provider = ScriptedProvider(listOf(LlmEvent.TextDelta("unused")), LlmCompletion("unused"))
         val service = service(CapturedSearch(listOf(hit())), provider) { _, _, _, _, _, _, _ -> error("must not persist") }

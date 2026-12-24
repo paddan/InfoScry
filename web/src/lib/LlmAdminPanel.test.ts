@@ -107,23 +107,36 @@ describe('LLM admin panel', () => {
     await waitFor(() => expect(api.updateLlmProfile).toHaveBeenLastCalledWith('p1', expect.objectContaining({ effortOverrides: null })));
   });
 
-  it('offers an optional Anthropic token budget and clears it back to inherited limits', async () => {
+  it('offers Anthropic effort levels and clears them back to inherited limits', async () => {
     api.listLlmProfiles.mockResolvedValue({ profiles: [profile('p1', 'native', { provider: 'ANTHROPIC' })], defaults: { ASK: null, INVESTIGATE: null } });
     api.updateLlmProfile.mockImplementation(async (_id, input) => profile('p1', 'native', input));
     render(LlmAdminPanel);
-    const budget = await screen.findByLabelText('HIGH native reasoning') as HTMLInputElement;
-    expect(budget.type).toBe('number');
-    expect(budget.min).toBe('1024');
-    expect(budget.max).toBe('4095');
-    expect(budget.value).toBe('');
-    await fireEvent.input(budget, { target: { value: '2048' } });
+    const effort = await screen.findByLabelText('HIGH native reasoning') as HTMLSelectElement;
+    expect([...effort.options].map((option) => option.value)).toEqual(['', 'low', 'medium', 'high', 'xhigh', 'max']);
+    expect(effort.value).toBe('');
+    await fireEvent.change(effort, { target: { value: 'xhigh' } });
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(api.updateLlmProfile).toHaveBeenCalledWith('p1', expect.objectContaining({ effortOverrides: {
-      HIGH: { limits: { maxToolRounds: 50, maxToolCalls: 75, maxTurnSeconds: 1200 }, reasoning: { type: 'AnthropicThinkingBudget', tokens: 2048 } },
+      HIGH: { limits: { maxToolRounds: 50, maxToolCalls: 75, maxTurnSeconds: 1200 }, reasoning: { type: 'AnthropicEffort', value: 'xhigh' } },
     } })));
     await screen.findByText("'native' saved.");
     await fireEvent.click(screen.getByRole('button', { name: 'Clear HIGH override' }));
-    expect((screen.getByLabelText('HIGH native reasoning') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('HIGH native reasoning') as HTMLSelectElement).value).toBe('');
+  });
+
+  it('keeps a stored thinking budget until another level is chosen', async () => {
+    const limits = { maxToolRounds: 50, maxToolCalls: 75, maxTurnSeconds: 1200 };
+    const stored = { HIGH: { limits, reasoning: { type: 'AnthropicThinkingBudget' as const, tokens: 2048 } } };
+    api.listLlmProfiles.mockResolvedValue({ profiles: [profile('p1', 'older', { provider: 'ANTHROPIC', effortOverrides: stored })], defaults: { ASK: null, INVESTIGATE: null } });
+    api.updateLlmProfile.mockImplementation(async (_id, input) => profile('p1', 'older', input));
+    render(LlmAdminPanel);
+    const effort = await screen.findByLabelText('HIGH native reasoning') as HTMLSelectElement;
+    expect(effort.selectedOptions[0].textContent).toBe('Thinking budget: 2048 tokens');
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(api.updateLlmProfile).toHaveBeenCalledWith('p1', expect.objectContaining({ effortOverrides: stored })));
+    await screen.findByText("'older' saved.");
+    await fireEvent.change(screen.getByLabelText('HIGH native reasoning'), { target: { value: 'low' } });
+    expect((screen.getByLabelText('HIGH native reasoning') as HTMLSelectElement).selectedOptions[0].textContent).toBe('Low');
   });
 
   it('groups editable settings separately from saved-profile checks in the shared workspace', async () => {

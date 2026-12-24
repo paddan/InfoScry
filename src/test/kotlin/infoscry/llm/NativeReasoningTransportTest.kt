@@ -18,6 +18,10 @@ class NativeReasoningTransportTest {
         val anthropic = buildAnthropicMessagesRequest("model", request(NativeReasoning.AnthropicThinkingBudget(2048)))
         assertEquals(2048, anthropic.thinking?.budget_tokens)
         assertEquals("enabled", anthropic.thinking?.type)
+        val effort = LlmJson.encodeToJsonElement(AnthropicMessagesRequest.serializer(), buildAnthropicMessagesRequest("model", request(NativeReasoning.AnthropicEffort("high")))).jsonObject
+        assertEquals("""{"type":"adaptive"}""", effort.getValue("thinking").toString())
+        assertEquals("""{"effort":"high"}""", effort.getValue("output_config").toString())
+        assertFalse(none.contains("output_config"))
         val openai = buildChatCompletionRequest("model", request(NativeReasoning.OpenAiReasoningEffort("high")))
         assertEquals("high", openai.reasoning_effort)
         assertNull(buildChatCompletionRequest("model", request()).reasoning_effort)

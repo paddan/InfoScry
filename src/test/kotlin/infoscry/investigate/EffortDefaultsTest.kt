@@ -28,6 +28,7 @@ class EffortDefaultsTest {
         val variants = listOf(
             NativeReasoning.None to "None",
             NativeReasoning.AnthropicThinkingBudget(2048) to "AnthropicThinkingBudget",
+            NativeReasoning.AnthropicEffort("xhigh") to "AnthropicEffort",
             NativeReasoning.OpenAiReasoningEffort("high") to "OpenAiReasoningEffort",
         )
         val json = Json { encodeDefaults = true }

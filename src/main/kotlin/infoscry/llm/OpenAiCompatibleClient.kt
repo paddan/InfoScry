@@ -2,18 +2,16 @@ package infoscry.llm
 
 import infoscry.investigate.NativeReasoning
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -34,11 +32,13 @@ import kotlinx.serialization.json.JsonElement
  *   response starts emitting text or tool calls, nothing is retried: replaying would duplicate content
  *   a consumer has already seen, so a failure after streaming began surfaces as a typed [LlmError] on
  *   that same attempt.
- * - Tool calls arrive fragmented across many SSE deltas and are accumulated **by index**; a complete
- *   call is emitted when the provider signals `finish_reason: "tool_calls"`, or when the stream ends.
- *   A stream that ends before a started call was completed is a [LlmError.MalformedResponseError]:
- *   presenting a truncated call as complete would be exactly the kind of broken citation this product
- *   refuses to produce.
+ * - A stream is complete when the provider says so, with `[DONE]` or a `finish_reason`. One that just
+ *   stops, or that carries an `error`, is a failure whatever text came first. `finish_reason: "length"` is
+ *   passed on as [LlmEvent.Truncated].
+ * - Tool calls arrive fragmented across many SSE deltas and are accumulated **by index**; they are emitted
+ *   at a complete end, whatever its `finish_reason` is called, because compatible servers do not agree on
+ *   `"tool_calls"`. A call cut off by the connection or the output limit is never emitted: presenting a
+ *   truncated call as complete would be exactly the kind of broken citation this product refuses to produce.
  * - A [LlmError] carries typed fields only. No request body, response body, prompt, or key value ever
  *   reaches an error message or a log line: redaction in this project is by named field, so an
  *   interpolated secret would be invisible to the redactor.
@@ -46,7 +46,7 @@ import kotlinx.serialization.json.JsonElement
 class OpenAiCompatibleClient(
     private val profile: LlmProfile,
     private val lookup: (String) -> String?,
-    private val client: HttpClient = HttpClient(CIO),
+    private val client: HttpClient = LlmClients.shared,
     private val retryPolicy: RetryPolicy = RetryPolicy(),
 ) : LlmStreamingClient, LlmCompletionClient {
 
@@ -72,89 +72,82 @@ class OpenAiCompatibleClient(
     override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
         var attempt = 1
         while (true) {
-            val response = awaitRequest(request)
-            if (response.status.isSuccess()) {
-                consume(response)
+            val finished = LlmStreamTransport.post(client, url, profile.name, { request(request) }) { response ->
+                val status = response.status.value
+                when {
+                    response.status.isSuccess() -> {
+                        consume(response)
+                        true
+                    }
+                    retryPolicy.isRetryableStatus(status) && attempt <= retryPolicy.maxRetries -> false
+                    else -> throw mapFailure(status)
+                }
+            }
+            if (finished) {
                 emit(LlmEvent.Completed)
                 return@flow
             }
-            if (retryPolicy.isRetryableStatus(response.status.value) && attempt <= retryPolicy.maxRetries) {
-                retryPolicy.waitBeforeRetry(attempt)
-                attempt += 1
-                continue
-            }
-            throw mapFailure(response.status.value)
+            retryPolicy.waitBeforeRetry(attempt)
+            attempt += 1
         }
     }
 
     override suspend fun complete(request: LlmRequest): LlmCompletion {
-        val response = client.post(url) {
-            profile.apiKeyEnvironmentVariable?.let { variable -> lookup(variable)?.let { key -> header(HttpHeaders.Authorization, "Bearer $key") } }
-            contentType(ContentType.Application.Json)
-            setBody(LlmJson.encodeToString(buildChatCompletionRequest(profile.model, request, stream = false)))
-        }
+        val response = client.post(url) { request(request, stream = false) }
         if (!response.status.isSuccess()) throw mapFailure(response.status.value)
-        return try { val result = LlmJson.decodeFromString<ChatCompletionResponse>(response.bodyAsText()); LlmCompletion(result.choices.firstOrNull()?.message?.content.orEmpty(), result.usage?.let { TokenUsage(it.prompt_tokens ?: 0, it.completion_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0), truncated = result.choices.firstOrNull()?.finish_reason == "length") }
-        catch (failure: Throwable) { throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure) }
+        val body = response.bodyAsText()
+        val result = try {
+            LlmJson.decodeFromString<ChatCompletionResponse>(body)
+        } catch (failure: Throwable) {
+            throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure)
+        }
+        val choice = result.choices.firstOrNull()
+        if (choice?.finish_reason == FINISH_FILTERED) throw refused()
+        return LlmCompletion(
+            text = choice?.message?.content.orEmpty(),
+            usage = result.usage?.let(::usageOf) ?: TokenUsage(0, 0),
+            truncated = choice?.finish_reason == FINISH_LENGTH,
+        )
     }
 
-    /** Performs one POST. Connection-level failures become [LlmError]; cancellation is rethrown. */
-    private suspend fun awaitRequest(request: LlmRequest): HttpResponse {
-        return try {
-            client.post(url) {
-                profile.apiKeyEnvironmentVariable?.let { variable ->
-                    lookup(variable)?.let { key -> header(HttpHeaders.Authorization, "Bearer $key") }
-                }
-                contentType(ContentType.Application.Json)
-                setBody(LlmJson.encodeToString(buildChatCompletionRequest(profile.model, request)))
-            }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Throwable) {
-            throw LlmError.ProviderUnavailableError(
-                "the provider could not be reached: ${profile.name}",
-                cause = failure,
-            )
+    private fun HttpRequestBuilder.request(request: LlmRequest, stream: Boolean = true) {
+        profile.apiKeyEnvironmentVariable?.let { variable ->
+            lookup(variable)?.let { key -> header(HttpHeaders.Authorization, "Bearer $key") }
         }
+        contentType(ContentType.Application.Json)
+        setBody(LlmJson.encodeToString(buildChatCompletionRequest(profile.model, request, stream)))
     }
 
     // ---- Response consumption (a FlowCollector extension so `emit` binds to the stream) ----
 
-    /**
-     * Reads the decoded response body line by line, feeding an [SseScanner] so a single event split
-     * across many chunks reassembles, and emitting deltas, completed tool calls and usage as they
-     * arrive. The body is closed in a `finally` so a cancelled consumer is never leaked.
-     */
+    /** Emits text and usage as they arrive, and the tool calls once the provider has ended the answer. */
     private suspend fun FlowCollector<LlmEvent>.consume(response: HttpResponse) {
-        val scanner = SseScanner()
         val toolCalls = ArrayList<ToolCallAccumulator>()
-        val channel = response.bodyAsChannel()
-        var streaming = true
-        while (streaming) {
-            val line = LlmSseLineReader.readLine(channel) ?: break
-            for (event in scanner.feed(line + "\n")) {
-                if (!applyEvent(event, toolCalls)) {
-                    streaming = false
-                    break
-                }
-            }
+        var finishReason: String? = null
+        val ended = LlmStreamTransport.readEvents(response) { event ->
+            val payload = event.data.trim()
+            if (payload == "[DONE]") return@readEvents false
+            applyChunk(decode(payload), toolCalls)?.let { finishReason = it }
+            true
         }
-        if (streaming) {
-            for (event in scanner.finish()) {
-                applyEvent(event, toolCalls)
+        if (!ended && finishReason == null) throw LlmStreamTransport.endedEarly()
+        if (finishReason == FINISH_FILTERED) throw refused()
+        if (finishReason == FINISH_LENGTH) {
+            if (toolCalls.isNotEmpty()) {
+                throw LlmError.MalformedResponseError("the output limit cut off a tool call")
             }
-            flushToolCalls(toolCalls)
+            emit(LlmEvent.Truncated)
         }
+        flushToolCalls(toolCalls)
     }
 
-    /** Returns false once the provider's end marker ([DONE]) is seen; throws on an unparseable event. */
-    private suspend fun FlowCollector<LlmEvent>.applyEvent(
-        event: SseEvent,
+    /** Applies one chunk and returns the finish reason it carried, if any. */
+    private suspend fun FlowCollector<LlmEvent>.applyChunk(
+        chunk: ChatChunk,
         toolCalls: MutableList<ToolCallAccumulator>,
-    ): Boolean {
-        val payload = event.data.trim()
-        if (payload == "[DONE]") return false
-        val chunk = decode(payload)
+    ): String? {
+        if (chunk.error != null) throw LlmError.ProviderUnavailableError("the provider failed while answering")
+        var finishReason: String? = null
         for (choice in chunk.choices) {
             choice.delta.content?.let { emit(LlmEvent.TextDelta(it)) }
             for (call in choice.delta.tool_calls) {
@@ -167,14 +160,13 @@ class OpenAiCompatibleClient(
                 call.function.name?.let { accumulated.name = it }
                 call.function.arguments?.let { accumulated.arguments.append(it) }
             }
-            if (choice.finish_reason == "tool_calls") {
-                flushToolCalls(toolCalls)
-                toolCalls.clear()
-            }
+            choice.finish_reason?.let { finishReason = it }
         }
         chunk.usage?.let { emit(LlmEvent.Usage(usageOf(it))) }
-        return true
+        return finishReason
     }
+
+    private fun refused() = LlmError.MalformedResponseError("the provider refused to finish the answer")
 
     /** Emits each completed tool call; a call whose id or name never arrived is a truncated stream. */
     private suspend fun FlowCollector<LlmEvent>.flushToolCalls(calls: List<ToolCallAccumulator>) {
@@ -241,6 +233,11 @@ class OpenAiCompatibleClient(
     }
 
     private fun nonNegative(value: Long?): Long = (value ?: 0L).let { if (it < 0) 0L else it }
+
+    private companion object {
+        const val FINISH_LENGTH = "length"
+        const val FINISH_FILTERED = "content_filter"
+    }
 }
 
 // ---- OpenAI chat-completions wire types (decode-only for chunks; encode-only for the request) ----
@@ -314,6 +311,8 @@ data class ChatFunction(
 data class ChatChunk(
     val choices: List<ChatChoice> = emptyList(),
     val usage: ChatUsage? = null,
+    /** Set when a gateway fails after the response began; its content is never repeated. */
+    val error: JsonElement? = null,
 )
 
 @Serializable data class ChatCompletionResponse(val choices: List<ChatCompletionChoice> = emptyList(), val usage: ChatUsage? = null)

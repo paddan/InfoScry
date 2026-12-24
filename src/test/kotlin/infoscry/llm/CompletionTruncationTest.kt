@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -23,6 +24,21 @@ class CompletionTruncationTest {
         assertTrue(anthropic("max_tokens").truncated)
         assertFalse(anthropic("end_turn").truncated)
         assertEquals("{}", anthropic("end_turn").text)
+    }
+
+    @Test
+    fun `an Anthropic completion that begins with thinking still returns its text`() = runBlocking {
+        val body = """{"content":[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":"a"},{"type":"text","text":"b"}],"stop_reason":"end_turn"}"""
+
+        val completion = complete(LlmProvider.ANTHROPIC, body) { profile, client -> AnthropicClient(profile, { null }, client) }
+
+        assertEquals("ab", completion.text)
+    }
+
+    @Test
+    fun `a completion the provider refused is not an answer`() = runBlocking<Unit> {
+        assertFailsWith<LlmError> { anthropic("refusal") }
+        assertFailsWith<LlmError> { openAi("content_filter") }
     }
 
     @Test

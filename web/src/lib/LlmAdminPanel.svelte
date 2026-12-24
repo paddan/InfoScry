@@ -411,7 +411,7 @@
       {/if}
 
       <div class="effort">
-        <EffortProfileFields bind:overrides={draft.effortOverrides} provider={draft.provider} maxOutputTokens={draft.maxOutputTokens} />
+        <EffortProfileFields bind:overrides={draft.effortOverrides} provider={draft.provider} />
       </div>
 
       <div class="actions">

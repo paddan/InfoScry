@@ -392,6 +392,29 @@ class AnthropicClientTest {
     }
 
     @Test
+    fun `the system prompt is a top-level field and never a message`() {
+        val sent = LlmJson.encodeToJsonElement(
+            AnthropicMessagesRequest.serializer(),
+            buildAnthropicMessagesRequest(
+                "model",
+                LlmRequest(listOf(LlmMessage("system", "Rules."), LlmMessage("user", "q"), LlmMessage("system", "More."))),
+            ),
+        ).jsonObject
+
+        assertEquals("Rules.\n\nMore.", sent.getValue("system").jsonPrimitive.content)
+        assertEquals(listOf("user"), sent.getValue("messages").jsonArray.map { it.jsonObject.getValue("role").jsonPrimitive.content })
+        val plain = LlmJson.encodeToString(AnthropicMessagesRequest.serializer(), buildAnthropicMessagesRequest("model", request()))
+        assertFalse(plain.contains("system"), "a request without rules sends no system field")
+    }
+
+    @Test
+    fun `a tool without parameters still declares the schema the protocol requires`() {
+        val sent = buildAnthropicMessagesRequest("model", request().copy(tools = listOf(ToolDefinition("ping", "Reply."))))
+
+        assertEquals("""{"type":"object","properties":{}}""", sent.tools!!.single().input_schema.toString())
+    }
+
+    @Test
     fun `a plain text request body is unchanged`() = runBlocking {
         withServer(
             listOf(

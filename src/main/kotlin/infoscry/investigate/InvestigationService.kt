@@ -20,6 +20,7 @@ import infoscry.glossary.glossaryPromptFor
 import infoscry.llm.ResolvedPrompt
 import infoscry.llm.RequestBudget
 import infoscry.llm.TokenUsage
+import infoscry.llm.TruncatedAnswer
 import infoscry.llm.requireDispatchable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -518,7 +519,8 @@ class InvestigationService(
                                 // The corrected answer replaces the streamed draft as the turn's
                                 // single adopted answer; the draft stays durable but is excluded from
                                 // the reader and provider conversation views as audit data.
-                                currentAnswer = correctionResult.text
+                                val truncated = currentAnswer.endsWith(TruncatedAnswer.NOTE) || correctionResult.truncated
+                                currentAnswer = correctionResult.text.let { if (truncated) TruncatedAnswer.mark(it) else it }
                                 supersededSeqs.add(draftSeq)
                                 messageRecords.add(seq++ to LlmMessage("assistant", currentAnswer))
                                 validation = CitationValidator().validate(currentAnswer, evidence, allowBareIds = true)
@@ -648,6 +650,10 @@ class InvestigationService(
                             // Collected, never executed: this response is not a final answer.
                             is LlmEvent.ToolCallReady -> returnedToolCalls.add(event.call)
                             is LlmEvent.Usage -> callUsage = callUsage + event.usage
+                            is LlmEvent.Truncated -> {
+                                answer.append(TruncatedAnswer.NOTE)
+                                emit(InvestigateEvent.Delta(TruncatedAnswer.NOTE))
+                            }
                             is LlmEvent.AssistantContentReady, is LlmEvent.Completed -> Unit
                         }
                     }) {
@@ -769,6 +775,10 @@ class InvestigationService(
                                 callUsage = callUsage + event.usage
                             }
                             is LlmEvent.AssistantContentReady -> assistantContent = event.content
+                            is LlmEvent.Truncated -> {
+                                answer.append(TruncatedAnswer.NOTE)
+                                emit(InvestigateEvent.Delta(TruncatedAnswer.NOTE))
+                            }
                             is LlmEvent.Completed -> Unit
                         }
                     }

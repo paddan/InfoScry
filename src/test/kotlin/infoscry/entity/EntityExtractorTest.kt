@@ -82,16 +82,6 @@ class EntityExtractorTest {
     }
 
     @Test
-    fun `the extraction client does not cut a slow answer at the engine default`() {
-        val profile = infoscry.llm.LlmProfile(
-            id = "p", name = "p", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "m", contextWindow = 1_000,
-            maxOutputTokens = 100, inputPricePerMillion = 0.0, outputPricePerMillion = 0.0, cacheReadPricePerMillion = 0.0,
-            enabled = true, endpoint = "http://127.0.0.1:1", apiKeyEnvironmentVariable = null,
-        )
-        assertEquals(0L, infoscry.llm.LlmClients.completionEngineRequestTimeoutMillis(profile))
-    }
-
-    @Test
     fun `the extraction client can be closed`() {
         val profile = infoscry.llm.LlmProfile(
             id = "p", name = "p", provider = infoscry.llm.LlmProvider.OPENAI_COMPATIBLE, model = "m", contextWindow = 1_000,
