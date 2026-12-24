@@ -99,6 +99,10 @@ data class LlmProfile(
                         "Anthropic thinking budget must be at least 1024 and below maxOutputTokens"
                     }
                 }
+                is NativeReasoning.AnthropicEffort -> {
+                    require(provider == LlmProvider.ANTHROPIC) { "Anthropic effort requires an Anthropic profile" }
+                    require(reasoning.value in ANTHROPIC_EFFORTS) { "Anthropic effort must be low, medium, high, xhigh or max" }
+                }
                 is NativeReasoning.OpenAiReasoningEffort -> {
                     require(provider == LlmProvider.OPENAI_COMPATIBLE) { "OpenAI reasoning requires an OpenAI-compatible profile" }
                     require(reasoning.value in setOf("low", "medium", "high")) { "OpenAI reasoning effort must be low, medium or high" }
@@ -152,6 +156,9 @@ data class LlmCapabilityProbe(
         require(checkedAt.isNotBlank()) { "probe.checkedAt must not be blank" }
     }
 }
+
+/** What `output_config.effort` accepts. A model that lacks one of them refuses the request itself. */
+private val ANTHROPIC_EFFORTS = setOf("low", "medium", "high", "xhigh", "max")
 
 object ValidEnvironmentVariableName {
     private val pattern = Regex("^[A-Za-z_][A-Za-z0-9_]*$")

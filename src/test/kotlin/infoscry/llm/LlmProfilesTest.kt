@@ -49,6 +49,12 @@ class LlmProfilesTest {
         assertFailsWith<IllegalArgumentException> {
             valid.copy(effortOverrides = mapOf(EffortLevel.LOW to EffortPreset(InvestigationLimits(), NativeReasoning.OpenAiReasoningEffort("high"))))
         }
+        fun effort(value: String) = mapOf(EffortLevel.LOW to EffortPreset(InvestigationLimits(), NativeReasoning.AnthropicEffort(value)))
+        listOf("low", "medium", "high", "xhigh", "max").forEach { value -> valid.copy(effortOverrides = effort(value)) }
+        assertFailsWith<IllegalArgumentException> { valid.copy(effortOverrides = effort("extreme")) }
+        assertFailsWith<IllegalArgumentException> {
+            valid.copy(provider = LlmProvider.OPENAI_COMPATIBLE, effortOverrides = effort("high"))
+        }
         listOf("low", "medium", "high").forEach { value ->
             valid.copy(provider = LlmProvider.OPENAI_COMPATIBLE, effortOverrides = mapOf(EffortLevel.LOW to EffortPreset(InvestigationLimits(), NativeReasoning.OpenAiReasoningEffort(value))))
         }

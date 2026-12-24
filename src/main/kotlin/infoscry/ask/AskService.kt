@@ -7,6 +7,7 @@ import infoscry.llm.LlmEvent
 import infoscry.llm.LlmProfile
 import infoscry.llm.LlmRequest
 import infoscry.llm.LlmStreamingClient
+import infoscry.llm.TruncatedAnswer
 import infoscry.llm.requireDispatchable
 import infoscry.llm.LlmCompletionClient
 import infoscry.llm.PromptService
@@ -110,6 +111,7 @@ class AskService(
             // requireFits is deliberately immediately before stream: an irreducible failure makes zero calls.
             if (!budget.measure(request.profile, packed.request).fits) throw ContextBudgetExceeded()
             val answer = StringBuilder()
+            var truncated = false
             var initialUsage = infoscry.llm.TokenUsage(0, 0)
             val modelClient = client(request.profile)
             modelClient.stream(packed.request).collect { event ->
@@ -118,6 +120,11 @@ class AskService(
                     is LlmEvent.Usage -> {
                         initialUsage = initialUsage + event.usage
                         emit(AskEvent.Usage(event.usage.inputTokens, event.usage.outputTokens))
+                    }
+                    is LlmEvent.Truncated -> {
+                        truncated = true
+                        answer.append(TruncatedAnswer.NOTE)
+                        emit(AskEvent.Delta(TruncatedAnswer.NOTE))
                     }
                     is LlmEvent.AssistantContentReady, is LlmEvent.Completed, is LlmEvent.ToolCallReady -> Unit
                 }
@@ -153,6 +160,7 @@ class AskService(
                 if (modelClient !is LlmCompletionClient) throw IllegalStateException("the configured provider cannot perform citation correction")
                 val correctionResult = modelClient.complete(correction)
                 finalAnswer = correctionResult.text
+                    .let { if (truncated || correctionResult.truncated) TruncatedAnswer.mark(it) else it }
                 correctionSnapshot = CorrectionSnapshot(
                     answer = finalAnswer,
                     usage = correctionResult.usage,

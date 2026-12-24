@@ -3,18 +3,15 @@ package infoscry.llm
 import infoscry.investigate.NativeReasoning
 import kotlinx.serialization.json.JsonArray
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.utils.io.ByteReadChannel
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
@@ -46,21 +43,25 @@ import kotlinx.serialization.json.put
  *   argument JSON of the tool-use block at `index`.
  * - `content_block_stop` — the block at `index` is complete; a tool-use block is now a complete
  *   [LlmEvent.ToolCallReady].
- * - `message_delta` — may carry the final `usage` (including cache reads).
- * - `message_stop` — the stream's end. There is no `[DONE]` sentinel in this protocol.
+ * - `message_delta` — may carry the final `usage` (including cache reads) and the `stop_reason`.
+ * - `message_stop` — the stream's end. There is no `[DONE]` sentinel in this protocol, and a stream that
+ *   stops without this event was cut off.
+ * - `error` — the provider failed after the response began.
  * - `ping` and unknown types — ignored, so a provider that adds a type never breaks the loop.
  *
  * ## Streaming and failure discipline
  *
  * Identical to the OpenAI adapter: retry on 429/5xx **before the first delta** via [RetryPolicy]; a
  * stream that has begun emitting is never replayed; a stream that ends while a tool-use block is still
- * open is a [LlmError.MalformedResponseError]. A [LlmError] carries typed fields only — no request
+ * open is a [LlmError.MalformedResponseError], and any other stream without `message_stop` is a
+ * [LlmError.ProviderUnavailableError]. An answer stopped at the output limit emits [LlmEvent.Truncated], and
+ * a tool call in such an answer is refused even when its input parses. A [LlmError] carries typed fields only — no request
  * body, response body, prompt or key value ever reaches an error message or a log line.
  */
 class AnthropicClient(
     private val profile: LlmProfile,
     private val lookup: (String) -> String?,
-    private val client: HttpClient = HttpClient(CIO),
+    private val client: HttpClient = LlmClients.shared,
     private val retryPolicy: RetryPolicy = RetryPolicy(),
 ) : LlmStreamingClient, LlmCompletionClient {
 
@@ -86,87 +87,81 @@ class AnthropicClient(
     override fun stream(request: LlmRequest): Flow<LlmEvent> = flow {
         var attempt = 1
         while (true) {
-            val response = awaitRequest(request)
-            if (response.status.isSuccess()) {
-                consume(response, request.reasoning is NativeReasoning.AnthropicThinkingBudget)
+            val finished = LlmStreamTransport.post(client, url, profile.name, { request(request) }) { response ->
+                val status = response.status.value
+                when {
+                    response.status.isSuccess() -> {
+                        consume(response, request.reasoning is NativeReasoning.AnthropicThinkingBudget)
+                        true
+                    }
+                    retryPolicy.isRetryableStatus(status) && attempt <= retryPolicy.maxRetries -> false
+                    else -> throw mapFailure(status)
+                }
+            }
+            if (finished) {
                 emit(LlmEvent.Completed)
                 return@flow
             }
-            if (retryPolicy.isRetryableStatus(response.status.value) && attempt <= retryPolicy.maxRetries) {
-                retryPolicy.waitBeforeRetry(attempt)
-                attempt += 1
-                continue
-            }
-            throw mapFailure(response.status.value)
+            retryPolicy.waitBeforeRetry(attempt)
+            attempt += 1
         }
     }
 
     override suspend fun complete(request: LlmRequest): LlmCompletion {
-        val response = client.post(url) {
-            profile.apiKeyEnvironmentVariable?.let { variable -> lookup(variable)?.let { key -> header("x-api-key", key) } }
-            header("anthropic-version", "2023-06-01")
-            contentType(ContentType.Application.Json)
-            setBody(LlmJson.encodeToString(buildAnthropicMessagesRequest(profile.model, request, stream = false)))
-        }
+        val response = client.post(url) { request(request, stream = false) }
         if (!response.status.isSuccess()) throw mapFailure(response.status.value)
-        return try { val result = LlmJson.decodeFromString<AnthropicCompletionResponse>(response.bodyAsText()); LlmCompletion(result.content.firstOrNull()?.text.orEmpty(), result.usage?.let { TokenUsage(it.input_tokens ?: 0, it.output_tokens ?: 0, it.cache_read_input_tokens ?: 0) } ?: TokenUsage(0, 0), truncated = result.stop_reason == "max_tokens") }
-        catch (failure: Throwable) { throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure) }
+        val body = response.bodyAsText()
+        val result = try {
+            LlmJson.decodeFromString<AnthropicCompletionResponse>(body)
+        } catch (failure: Throwable) {
+            throw LlmError.MalformedResponseError("the provider returned an invalid correction response", failure)
+        }
+        if (result.stop_reason == STOP_REFUSED) throw refused()
+        return LlmCompletion(
+            // Models that always think put a thinking block before the text.
+            text = result.content.filter { it.type == "text" }.joinToString("") { it.text.orEmpty() },
+            usage = result.usage?.let(::usageOf) ?: TokenUsage(0, 0),
+            truncated = result.stop_reason in STOP_TRUNCATED,
+        )
     }
 
-    /** Performs one POST. Connection-level failures become [LlmError]; cancellation is rethrown. */
-    private suspend fun awaitRequest(request: LlmRequest): HttpResponse {
-        return try {
-            client.post(url) {
-                profile.apiKeyEnvironmentVariable?.let { variable ->
-                    lookup(variable)?.let { key -> header("x-api-key", key) }
-                }
-                header("anthropic-version", "2023-06-01")
-                contentType(ContentType.Application.Json)
-                setBody(LlmJson.encodeToString(buildAnthropicMessagesRequest(profile.model, request)))
-            }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Throwable) {
-            throw LlmError.ProviderUnavailableError(
-                "the provider could not be reached: ${profile.name}",
-                cause = failure,
-            )
+    private fun HttpRequestBuilder.request(request: LlmRequest, stream: Boolean = true) {
+        profile.apiKeyEnvironmentVariable?.let { variable ->
+            lookup(variable)?.let { key -> header("x-api-key", key) }
         }
+        header("anthropic-version", "2023-06-01")
+        contentType(ContentType.Application.Json)
+        setBody(LlmJson.encodeToString(buildAnthropicMessagesRequest(profile.model, request, stream)))
     }
 
     // ---- Response consumption (a FlowCollector extension so `emit` binds to the stream) ----
 
-    /**
-     * Reads the decoded response body line by line through an [SseScanner], dispatching each event by
-     * its JSON `type`. The body is closed by Ktor when the channel is exhausted; a cancelled consumer
-     * unwinds the read inside [LlmSseLineReader.readLine].
-     */
+    /** Dispatches each event by its JSON `type`, then decides from the stop reason what the stream was. */
     private suspend fun FlowCollector<LlmEvent>.consume(response: HttpResponse, thinking: Boolean) {
-        val scanner = SseScanner()
         val content = AnthropicContentAccumulator(thinking)
         val toolUses = ArrayList<ToolUseAccumulator>()
-        val channel = response.bodyAsChannel()
-        var streaming = true
-        while (streaming) {
-            val line = LlmSseLineReader.readLine(channel) ?: break
-            for (event in scanner.feed(line + "\n")) {
-                if (event.data.isNotBlank()) content.accept(event.data)
-                if (!applyEvent(event, toolUses)) {
-                    streaming = false
-                    break
-                }
-            }
+        var calledTool = false
+        var stopReason: String? = null
+        val ended = LlmStreamTransport.readEvents(response) { event ->
+            val payload = event.data.trim()
+            if (payload.isEmpty()) return@readEvents true // a keep-alive or a bare ping
+            content.accept(payload)
+            val message = decode(payload)
+            message.delta?.stop_reason?.let { stopReason = it }
+            if (message.content_block?.type == "tool_use") calledTool = true
+            applyEvent(message, toolUses)
         }
-        if (streaming) {
-            for (event in scanner.finish()) {
-                if (event.data.isNotBlank()) content.accept(event.data)
-                applyEvent(event, toolUses)
-            }
-            // A stream that ended without message_stop but with an open tool-use block is truncated;
-            // a completed block was already emitted at content_block_stop, so nothing is pending here.
-            flushOnTruncatedStream(toolUses)
+        if (!ended && toolUses.isNotEmpty()) {
+            throw LlmError.MalformedResponseError("the provider ended the stream before completing a tool call")
         }
-        content.finish()?.let { emit(LlmEvent.AssistantContentReady(it)) }
+        val assistantContent = content.finish()
+        if (!ended) throw LlmStreamTransport.endedEarly()
+        if (stopReason == STOP_REFUSED) throw refused()
+        if (stopReason in STOP_TRUNCATED) {
+            if (calledTool) throw LlmError.MalformedResponseError("the output limit cut off a tool call")
+            emit(LlmEvent.Truncated)
+        }
+        assistantContent?.let { emit(LlmEvent.AssistantContentReady(it)) }
     }
 
     /**
@@ -175,12 +170,9 @@ class AnthropicClient(
      * call as complete.
      */
     private suspend fun FlowCollector<LlmEvent>.applyEvent(
-        event: SseEvent,
+        message: AnthropicEvent,
         toolUses: MutableList<ToolUseAccumulator>,
     ): Boolean {
-        val payload = event.data.trim()
-        if (payload.isEmpty()) return true // a keep-alive or a bare ping
-        val message = decode(payload)
         if (message.type == "message_stop") {
             return false
         }
@@ -242,19 +234,12 @@ class AnthropicClient(
             }
         } else if (message.type == "message_delta") {
             message.usage?.let { emitUsage(it) }
+        } else if (message.type == "error") {
+            throw LlmError.ProviderUnavailableError("the provider failed while answering")
         } else {
             // ping and unknown types are ignored.
         }
         return true
-    }
-
-    /** A stream that ends without `message_stop` is truncated; an open tool-use block cannot be closed. */
-    private suspend fun FlowCollector<LlmEvent>.flushOnTruncatedStream(toolUses: List<ToolUseAccumulator>) {
-        if (toolUses.isNotEmpty()) {
-            throw LlmError.MalformedResponseError(
-                "the provider ended the stream before completing a tool call",
-            )
-        }
     }
 
     /** Emits one completed tool call; an id or name that never arrived is a truncated stream. */
@@ -268,22 +253,22 @@ class AnthropicClient(
         }
         emit(
             LlmEvent.ToolCallReady(
-                ToolCall(id = id, name = name, arguments = call.arguments.toString()),
+                ToolCall(id = id, name = name, arguments = call.arguments.toString().ifEmpty { "{}" }),
             ),
         )
     }
 
     private suspend fun FlowCollector<LlmEvent>.emitUsage(usage: AnthropicUsage) {
-        emit(
-            LlmEvent.Usage(
-                TokenUsage(
-                    inputTokens = nonNegative(usage.input_tokens),
-                    outputTokens = nonNegative(usage.output_tokens),
-                    cacheReadTokens = nonNegative(usage.cache_read_input_tokens),
-                ),
-            ),
-        )
+        emit(LlmEvent.Usage(usageOf(usage)))
     }
+
+    private fun usageOf(usage: AnthropicUsage): TokenUsage = TokenUsage(
+        inputTokens = nonNegative(usage.input_tokens),
+        outputTokens = nonNegative(usage.output_tokens),
+        cacheReadTokens = nonNegative(usage.cache_read_input_tokens),
+    )
+
+    private fun refused() = LlmError.MalformedResponseError("the provider refused to finish the answer")
 
     private fun malformed(reason: String): LlmError.MalformedResponseError =
         LlmError.MalformedResponseError(reason)
@@ -343,22 +328,33 @@ class AnthropicClient(
     }
 
     private fun nonNegative(value: Long?): Long = (value ?: 0L).let { if (it < 0) 0L else it }
+
+    private companion object {
+        const val STOP_REFUSED = "refusal"
+        val STOP_TRUNCATED = setOf("max_tokens", "model_context_window_exceeded")
+    }
 }
 
 // ---- Anthropic Messages wire types ----
 
 @Serializable
-data class AnthropicThinking(val type: String = "enabled", val budget_tokens: Int)
+data class AnthropicThinking(val type: String = "enabled", val budget_tokens: Int? = null)
+
+@Serializable
+data class AnthropicOutputConfig(val effort: String)
 
 @Serializable
 data class AnthropicMessagesRequest(
     val model: String,
     val max_tokens: Int,
     val stream: Boolean = true,
+    /** The rules of the conversation. The protocol has no system message at the start of [messages]. */
+    val system: String? = null,
     val messages: List<AnthropicMessage>,
     val tools: List<AnthropicTool>? = null,
     val tool_choice: AnthropicToolChoice? = null,
     val thinking: AnthropicThinking? = null,
+    val output_config: AnthropicOutputConfig? = null,
 )
 
 @Serializable
@@ -405,6 +401,8 @@ data class AnthropicDelta(
     val type: String? = null,
     val text: String? = null,
     val partial_json: String? = null,
+    /** Why the answer ended; only on a `message_delta`. */
+    val stop_reason: String? = null,
 )
 
 @Serializable
@@ -426,9 +424,15 @@ internal fun buildAnthropicMessagesRequest(
 ): AnthropicMessagesRequest = AnthropicMessagesRequest(
     model = model,
     max_tokens = request.maxOutputTokens,
-    thinking = (request.reasoning as? NativeReasoning.AnthropicThinkingBudget)?.let { AnthropicThinking(budget_tokens = it.tokens) },
+    thinking = when (val reasoning = request.reasoning) {
+        is NativeReasoning.AnthropicThinkingBudget -> AnthropicThinking(budget_tokens = reasoning.tokens)
+        is NativeReasoning.AnthropicEffort -> AnthropicThinking(type = "adaptive")
+        else -> null
+    },
+    output_config = (request.reasoning as? NativeReasoning.AnthropicEffort)?.let { AnthropicOutputConfig(it.value) },
     stream = stream,
-    messages = request.messages.map { message ->
+    system = request.messages.filter { it.role == "system" }.joinToString("\n\n") { it.content }.ifEmpty { null },
+    messages = request.messages.filter { it.role != "system" }.map { message ->
         when {
             message.assistantContent != null && request.reasoning is NativeReasoning.AnthropicThinkingBudget -> AnthropicMessage(
                 role = "assistant", content = JsonArray(message.assistantContent.blocks),
@@ -467,13 +471,16 @@ internal fun buildAnthropicMessagesRequest(
         AnthropicTool(
             name = tool.name,
             description = tool.description,
-            input_schema = tool.parametersJson?.let { raw -> toolParametersJson(raw) },
+            input_schema = toolParametersJson(tool.parametersJson ?: EMPTY_INPUT_SCHEMA),
         )
     },
     tool_choice = request.requiredToolName?.let { required ->
         AnthropicToolChoice(name = required)
     },
 )
+
+/** The protocol requires a schema, also from a tool that takes no input. */
+private const val EMPTY_INPUT_SCHEMA = """{"type":"object","properties":{}}"""
 
 /** Parses one tool parameters/arguments JSON document; the shared gate for both providers and the budget. */
 internal fun toolParametersJson(raw: String): JsonElement = try {

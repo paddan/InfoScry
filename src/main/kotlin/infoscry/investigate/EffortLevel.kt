@@ -16,6 +16,11 @@ sealed class NativeReasoning {
     @SerialName("AnthropicThinkingBudget")
     data class AnthropicThinkingBudget(val tokens: Int) : NativeReasoning()
 
+    /** `output_config.effort`, which replaced the token budget on current Anthropic models. */
+    @Serializable
+    @SerialName("AnthropicEffort")
+    data class AnthropicEffort(val value: String) : NativeReasoning()
+
     @Serializable
     @SerialName("OpenAiReasoningEffort")
     data class OpenAiReasoningEffort(val value: String) : NativeReasoning()

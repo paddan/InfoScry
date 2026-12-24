@@ -420,9 +420,10 @@ class SafeArchive private constructor(
         /**
          * Joins one href onto the directory that holds the document it appeared in.
          *
-         * A package document names its chapters relative to itself, and some books spell that with `..`;
-         * the result is the same canonical form the container's entries are checked into, so an href that
-         * tries to leave the book is refused with the entries rather than silently resolved.
+         * A package document names its chapters relative to itself, and books that keep text and pictures in
+         * sibling directories spell that with `..`, so it is resolved here. An href that would step above the
+         * book's root is refused. The result is the same canonical form the container's entries are checked
+         * into; those names are never resolved, only refused.
          */
         internal fun resolveHref(base: String, href: String): String? {
             val withoutFragment = href.substringBefore('#')
@@ -432,12 +433,21 @@ class SafeArchive private constructor(
             } catch (malformed: IllegalArgumentException) {
                 withoutFragment
             }
-            if (decoded.startsWith('/')) {
-                return runCatching { canonicalize(decoded.removePrefix("/"), ArchiveLimits.DEFAULT) }.getOrNull()
-            }
             val prefix = base.substringBeforeLast('/', "")
-            val combined = if (prefix.isEmpty()) decoded else "$prefix/$decoded"
-            return runCatching { canonicalize(combined, ArchiveLimits.DEFAULT) }.getOrNull()
+            val combined = when {
+                decoded.startsWith('/') -> decoded.removePrefix("/")
+                prefix.isEmpty() -> decoded
+                else -> "$prefix/$decoded"
+            }
+            val segments = ArrayDeque<String>()
+            combined.split('/').forEach { segment ->
+                when (segment) {
+                    "", "." -> Unit
+                    ".." -> segments.removeLastOrNull() ?: return null
+                    else -> segments.addLast(segment)
+                }
+            }
+            return runCatching { canonicalize(segments.joinToString("/"), ArchiveLimits.DEFAULT) }.getOrNull()
         }
     }
 }

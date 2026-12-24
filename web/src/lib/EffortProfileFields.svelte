@@ -2,8 +2,9 @@
   import type { EffortLevel, EffortPreset, LlmProvider, NativeReasoning, ResolvedInvestigationLimits } from './api';
   export let overrides: Partial<Record<EffortLevel, EffortPreset>> | null = null;
   export let provider: LlmProvider;
-  export let maxOutputTokens: number;
   const levels: EffortLevel[] = ['LOW', 'MEDIUM', 'HIGH', 'XHIGH'];
+  // A stored token budget is only shown and kept: current Anthropic models refuse it, older ones need it.
+  const BUDGET = 'budget';
   const defaults: Record<EffortLevel, ResolvedInvestigationLimits> = {
     LOW: { maxToolRounds: 10, maxToolCalls: 15, maxTurnSeconds: 120 },
     MEDIUM: { maxToolRounds: 50, maxToolCalls: 50, maxTurnSeconds: 600 },
@@ -18,9 +19,10 @@
     overrides = { ...overrides, [level]: { ...current, limits: { ...current.limits, [field]: (event.currentTarget as HTMLInputElement).valueAsNumber } } };
   }
   function reasoning(level: EffortLevel, event: Event): void {
-    const value = (event.currentTarget as HTMLInputElement | HTMLSelectElement).value;
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    if (value === BUDGET) return;
     const native: NativeReasoning = value === '' ? { type: 'None' }
-      : provider === 'ANTHROPIC' ? { type: 'AnthropicThinkingBudget', tokens: Number(value) }
+      : provider === 'ANTHROPIC' ? { type: 'AnthropicEffort', value: value as 'low' | 'medium' | 'high' | 'xhigh' | 'max' }
       : { type: 'OpenAiReasoningEffort', value: value as 'low' | 'medium' | 'high' };
     overrides = { ...overrides, [level]: { ...preset(level), reasoning: native } };
   }
@@ -29,9 +31,13 @@
     delete next[level];
     overrides = Object.keys(next).length ? next : null;
   }
-  function nativeValue(level: EffortLevel, _overrides: typeof overrides): string | number {
+  function nativeValue(level: EffortLevel, _overrides: typeof overrides): string {
     const value = preset(level).reasoning;
-    return value.type === 'AnthropicThinkingBudget' ? value.tokens : value.type === 'OpenAiReasoningEffort' ? value.value : '';
+    return value.type === 'AnthropicThinkingBudget' ? BUDGET : value.type === 'None' ? '' : value.value;
+  }
+  function budgetTokens(level: EffortLevel, _overrides: typeof overrides): number | null {
+    const value = preset(level).reasoning;
+    return value.type === 'AnthropicThinkingBudget' ? value.tokens : null;
   }
 </script>
 
@@ -58,14 +64,16 @@
           <input type="number" aria-label={`${level} turn seconds`} min="10" max="1800" step="1" required value={(overrides?.[level]?.limits ?? defaults[level]).maxTurnSeconds} oninput={(event) => limit(level, 'maxTurnSeconds', event)} />
         </label>
         <label><span class="cell-label">Native reasoning</span>
-          {#if provider === 'ANTHROPIC'}
-            <input type="number" aria-label={`${level} native reasoning`} min="1024" max={maxOutputTokens - 1} step="1" placeholder="None" value={nativeValue(level, overrides)} oninput={(event) => reasoning(level, event)} />
-          {:else}
-            <select aria-label={`${level} native reasoning`} value={nativeValue(level, overrides)} onchange={(event) => reasoning(level, event)}>
-              <option value="">None</option>
-              <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
-            </select>
-          {/if}
+          <select aria-label={`${level} native reasoning`} value={nativeValue(level, overrides)} onchange={(event) => reasoning(level, event)}>
+            <option value="">None</option>
+            {#if budgetTokens(level, overrides) !== null}
+              <option value={BUDGET}>Thinking budget: {budgetTokens(level, overrides)} tokens</option>
+            {/if}
+            <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+            {#if provider === 'ANTHROPIC'}
+              <option value="xhigh">Extra high</option><option value="max">Max</option>
+            {/if}
+          </select>
         </label>
         <button type="button" aria-label={`Clear ${level} override`} onclick={() => clear(level)} disabled={!overrides?.[level]}>Clear</button>
       </div>

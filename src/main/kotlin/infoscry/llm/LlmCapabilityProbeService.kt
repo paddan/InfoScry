@@ -3,7 +3,6 @@ package infoscry.llm
 import infoscry.storage.Instants
 import infoscry.storage.LlmProfileStore
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 
@@ -36,7 +35,7 @@ class LlmProbeUnavailableException(message: String) : RuntimeException(message)
 class LlmCapabilityProbeService(
     private val store: LlmProfileStore,
     private val lookup: (String) -> String? = System::getenv,
-    private val newHttpClient: () -> HttpClient = { HttpClient(CIO) },
+    private val newHttpClient: () -> HttpClient = { LlmClients.http() },
 ) {
 
     suspend fun probe(profile: LlmProfile): LlmProbeMeasurement {
@@ -69,7 +68,8 @@ class LlmCapabilityProbeService(
                 LlmRequest(
                     messages = listOf(LlmMessage("user", "Call the ping tool.")),
                     tools = listOf(ToolDefinition(name = "ping", description = "Nothing but a reply.")),
-                    requiredToolName = "ping",
+                    // Current Anthropic models refuse a request that forces a tool, so the prompt has to do there.
+                    requiredToolName = "ping".takeIf { profile.provider == LlmProvider.OPENAI_COMPATIBLE },
                 ),
             ) { event -> event is LlmEvent.ToolCallReady }
             return LlmProbeMeasurement(textRequestSupported = textOk, toolCallingSupported = toolsOk)

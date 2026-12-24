@@ -24,7 +24,10 @@ The global table is fixed in code.
 
 Every override validates rounds 1–50, calls 1–100 and seconds 10–1800 on model
 construction and again before storage. Native-reasoning JSON discriminators are
-`None`, `AnthropicThinkingBudget` and `OpenAiReasoningEffort`. Anthropic budgets
+`None`, `AnthropicEffort`, `AnthropicThinkingBudget` and `OpenAiReasoningEffort`.
+Anthropic effort requires an ANTHROPIC profile and `low`, `medium`, `high`, `xhigh`
+or `max`. Anthropic budgets are for older models: Opus 4.7 and later refuse them, so
+Admin offers effort and only keeps a budget that is already stored. Budgets
 require an ANTHROPIC profile and at least 1024 tokens, strictly below the profile's
 `maxOutputTokens`. OpenAI reasoning requires an OPENAI_COMPATIBLE profile and
 exactly `low`, `medium` or `high`. None is valid for either provider. Provider
@@ -54,15 +57,19 @@ changes an already running turn.
 ## Native reasoning and context
 
 Provider-native options are explicit opt-ins for models/endpoints known by the
-admin to support them. Only research receives Anthropic `thinking` or OpenAI
-`reasoning_effort`. Ask, synthesis and citation correction keep None.
+admin to support them. Only research receives Anthropic `thinking` and
+`output_config.effort`, or OpenAI `reasoning_effort`. Ask, synthesis and citation correction keep None.
 
-Anthropic's complete ordered assistant envelope preserves thinking, fragmented
+With a thinking budget, Anthropic's complete ordered assistant envelope preserves thinking, fragmented
 signatures, redacted thinking, visible text and tool-use blocks through the current
 tool loop. Subsequent requests replay it unchanged before matching tool results.
 Envelopes remain request-local; they never become answer text, persisted history,
 SSE, browser data or error details. Incomplete or malformed envelopes fail with
 sanitized protocol errors.
+
+With effort, thinking blocks are left out of later requests. Models that take effort
+check that everything before a replayed block is unchanged, and pruning and the
+glossary change it between rounds.
 
 Budget measurement includes the actual provider envelope and reasoning options.
 Required current thinking exchanges cannot be pruned. If that protected request

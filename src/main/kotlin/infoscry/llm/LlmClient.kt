@@ -92,6 +92,9 @@ sealed interface LlmEvent {
     /** Provider-reported usage, available once the call reports it. */
     data class Usage(val usage: TokenUsage) : LlmEvent
 
+    /** The provider stopped at the output limit, so the text before this event is not the whole answer. */
+    data object Truncated : LlmEvent
+
     /** The stream ended normally. Consumers can rely on this being the last event. */
     data object Completed : LlmEvent
 }

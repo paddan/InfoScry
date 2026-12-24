@@ -30,12 +30,13 @@ class TextualFallbackExtractor : DocumentExtractor {
             refuseDocument(input, key, DOCUMENT_TOO_LARGE_CODE)
             return@flow
         }
+        val encoding = TextEncoding.of(input.managedPath, declared = true)
         if (!input.isCommitted(key)) {
             // The read is inside the boundary on purpose: the contract is that one unit's production and
             // its delivery happen under the same permit, so a delete or a rebuild cannot land between the
             // text this unit describes and the checkpoint that describes it.
             input.boundary.unit {
-                val text = Files.readString(input.managedPath, Charsets.UTF_8)
+                val text = encoding.read(input.managedPath)
                 val normalised = TextNormalizer.normalize(text)
                 emit(
                     ExtractionEvent.UnitReady(
@@ -52,7 +53,7 @@ class TextualFallbackExtractor : DocumentExtractor {
             }
         }
         input.boundary.unit {
-            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "text-fallback"), totalUnits = 1))
+            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "text-fallback") + encoding.metadata, totalUnits = 1))
         }
     }
 

@@ -276,6 +276,7 @@ export type LlmProfilePrice = {
 export type EffortLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'XHIGH';
 export type ResolvedInvestigationLimits = { maxToolRounds: number; maxToolCalls: number; maxTurnSeconds: number };
 export type NativeReasoning = { type: 'None' } | { type: 'AnthropicThinkingBudget'; tokens: number }
+  | { type: 'AnthropicEffort'; value: 'low' | 'medium' | 'high' | 'xhigh' | 'max' }
   | { type: 'OpenAiReasoningEffort'; value: 'low' | 'medium' | 'high' };
 export type EffortPreset = { limits: ResolvedInvestigationLimits; reasoning: NativeReasoning };
 

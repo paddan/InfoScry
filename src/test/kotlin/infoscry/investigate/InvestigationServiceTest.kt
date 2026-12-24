@@ -125,6 +125,22 @@ class InvestigationServiceTest {
     }
 
     @Test
+    fun `an answer cut off at the output limit is shown and stored as cut off`() = runBlocking {
+        val note = infoscry.llm.TruncatedAnswer.NOTE
+        listOf(
+            ScriptedProvider(LlmEvent.TextDelta("half"), LlmEvent.Truncated, LlmEvent.Completed) to "half$note",
+            ScriptedProvider(LlmEvent.TextDelta("half [S9]"), LlmEvent.Truncated, LlmEvent.Completed, completion = LlmCompletion("corrected", TokenUsage(0, 0))) to "corrected$note",
+        ).forEach { (provider, expected) ->
+            val persistence = FakePersistence()
+
+            val events = service(tools(CollectionId("collection")), provider, persistence).investigate(request()).toList()
+
+            assertEquals(expected, events.filterIsInstance<InvestigateEvent.Done>().single().answer)
+            assertEquals(expected, persistence.appended.single().second.messages.last().second.content)
+        }
+    }
+
+    @Test
     fun `each request carries the glossary as it is then, and the stored history does not`() = runBlocking {
         val collection = CollectionStore(database).create("Glossary research").id
         val unitId = addUnit(insertDocument(collection), 0, "glossary-unit", "The meeting in Stockholm began at noon.")

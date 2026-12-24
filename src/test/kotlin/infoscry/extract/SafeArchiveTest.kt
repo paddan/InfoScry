@@ -87,6 +87,17 @@ class SafeArchiveTest {
         }
     }
 
+    @Test
+    fun `an href is resolved against its document and may not leave the book`() {
+        assertEquals("OEBPS/Images/p.png", SafeArchive.resolveHref("OEBPS/Text/c1.xhtml", "../Images/p.png"))
+        assertEquals("Text/c1.xhtml", SafeArchive.resolveHref("OEBPS/content.opf", "../Text/c1.xhtml#start"))
+        assertEquals("OEBPS/Images/p.png", SafeArchive.resolveHref("OEBPS/Text/c1.xhtml", "./x/../%2E%2E/Images/p.png"))
+        assertEquals("Images/p.png", SafeArchive.resolveHref("OEBPS/Text/c1.xhtml", "/Images/p.png"))
+        assertNull(SafeArchive.resolveHref("OEBPS/Text/c1.xhtml", "../../../etc/passwd"))
+        assertNull(SafeArchive.resolveHref("OEBPS/Text/c1.xhtml", "../../../OEBPS/Images/p.png"))
+        assertNull(SafeArchive.resolveHref("c1.xhtml", ".."))
+    }
+
     // ---- Names a container is not allowed to have ---------------------------------------------------
 
     @Test
