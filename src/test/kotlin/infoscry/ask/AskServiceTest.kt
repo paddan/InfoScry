@@ -157,7 +157,11 @@ class AskServiceTest {
 
         val events = service.ask(request()).toList()
 
-        assertEquals("LLM_REQUEST_FAILED", assertIs<AskEvent.Error>(events.single()).code)    }
+        assertEquals(
+            AskEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question: down"),
+            events.single(),
+        )
+    }
 
     @Test
     fun `initial budget overflow makes no streaming or correction calls`() = runBlocking {
@@ -172,18 +176,104 @@ class AskServiceTest {
     }
 
     @Test
-    fun `correction budget overflow makes no correction call and does not persist`() = runBlocking {
+    fun `a correction that does not fit the budget keeps and saves the answer already given`() = runBlocking {
         val provider = ScriptedProvider(
             streamed = listOf(LlmEvent.TextDelta("x".repeat(8_000) + " [S999]"), LlmEvent.Usage(TokenUsage(1, 1))),
             completion = LlmCompletion("unused"),
         )
-        val service = service(CapturedSearch(listOf(hit())), provider) { _, _, _, _, _, _, _ -> error("must not persist") }
+        val saved = mutableListOf<SavedAsk>()
 
-        val events = service.ask(request(profile = profile(contextWindow = 3_000))).toList()
+        val events = service(CapturedSearch(listOf(hit())), provider, saving(saved)).ask(request(profile = profile(contextWindow = 3_000))).toList()
 
         assertEquals(1, provider.streamRequests.size)
         assertTrue(provider.completionRequests.isEmpty())
-        assertEquals("CONTEXT_BUDGET_EXCEEDED", assertIs<AskEvent.Error>(events.last()).code)
+        assertKeptAnswer("x".repeat(8_000) + " [S999]", events, saved)
+    }
+
+    @Test
+    fun `a correction call that fails keeps and saves the answer already given`() = runBlocking {
+        listOf(infoscry.llm.LlmError.RateLimitedError("slow down", statusCode = 429), java.io.IOException("reset")).forEach { failure ->
+            val provider = object : AskProvider {
+                override fun stream(request: LlmRequest): Flow<LlmEvent> =
+                    flowOf(LlmEvent.TextDelta("initial [S999]"), LlmEvent.Usage(TokenUsage(1, 1)), LlmEvent.Completed)
+                override suspend fun complete(request: LlmRequest): LlmCompletion = throw failure
+            }
+            val saved = mutableListOf<SavedAsk>()
+
+            val events = service(CapturedSearch(listOf(hit())), provider, saving(saved)).ask(request()).toList()
+
+            assertKeptAnswer("initial [S999]", events, saved)
+        }
+    }
+
+    @Test
+    fun `an empty correction keeps the answer already given and still counts what it cost`() = runBlocking {
+        val provider = ScriptedProvider(
+            streamed = listOf(LlmEvent.TextDelta("initial [S999]"), LlmEvent.Usage(TokenUsage(1, 1))),
+            completion = LlmCompletion("  \n", TokenUsage(19, 23)),
+        )
+        val saved = mutableListOf<SavedAsk>()
+
+        val events = service(CapturedSearch(listOf(hit())), provider, saving(saved)).ask(request()).toList()
+
+        assertEquals("initial [S999]", assertIs<AskEvent.Done>(events.last()).answer)
+        assertEquals("initial [S999]", saved.single().correction?.answer)
+        assertEquals(TokenUsage(19, 23), saved.single().correction?.usage)
+    }
+
+    @Test
+    fun `a cancelled correction is a cancellation, not a kept answer`() = runBlocking<Unit> {
+        val provider = object : AskProvider {
+            override fun stream(request: LlmRequest): Flow<LlmEvent> = flowOf(LlmEvent.TextDelta("initial [S999]"), LlmEvent.Completed)
+            override suspend fun complete(request: LlmRequest): LlmCompletion = throw kotlinx.coroutines.CancellationException("stopped")
+        }
+        val service = service(CapturedSearch(listOf(hit())), provider) { _, _, _, _, _, _, _ -> error("must not persist") }
+
+        kotlin.test.assertFailsWith<kotlinx.coroutines.CancellationException> { service.ask(request()).toList() }
+    }
+
+    @Test
+    fun `a search that is unavailable answers with its own code and remedy`() = runBlocking {
+        val provider = ScriptedProvider(listOf(LlmEvent.TextDelta("unused")), LlmCompletion("unused"))
+        val search = AskSearch { _, _, _ -> throw infoscry.search.SearchUnavailableException("INDEX_REBUILD_REQUIRED", "rebuild the index") }
+
+        val events = service(search, provider) { _, _, _, _, _, _, _ -> error("must not persist") }.ask(request()).toList()
+
+        assertEquals(listOf<AskEvent>(AskEvent.Error("INDEX_REBUILD_REQUIRED", "rebuild the index")), events)
+    }
+
+    @Test
+    fun `a failure is logged by its type, without the question or the message`() = runBlocking {
+        val provider = ScriptedProvider(listOf(LlmEvent.TextDelta("unused")), LlmCompletion("unused"))
+        val search = AskSearch { question, _, _ -> error("could not search for $question") }
+        val logger = org.slf4j.LoggerFactory.getLogger(AskService::class.java) as ch.qos.logback.classic.Logger
+        val records = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(records)
+        try {
+            val events = service(search, provider) { _, _, _, _, _, _, _ -> error("must not persist") }
+                .ask(request().copy(question = "vem betalade")).toList()
+            assertEquals("ASK_FAILED", assertIs<AskEvent.Error>(events.single()).code)
+        } finally {
+            logger.detachAppender(records)
+        }
+
+        val record = records.list.single()
+        assertEquals("IllegalStateException", record.keyValuePairs.single { it.key == "error_type" }.value)
+        assertTrue(record.throwableProxy == null && "betalade" !in record.formattedMessage + record.keyValuePairs)
+    }
+
+    private fun saving(saved: MutableList<SavedAsk>) =
+        AskPersistence { request, answer, evidence, initialUsage, initialCitations, retrievalSnapshot, correction ->
+            saved += SavedAsk(request, answer, evidence, initialUsage, initialCitations, retrievalSnapshot, correction)
+            "conversation-id"
+        }
+
+    /** The streamed answer is what the caller ends with and what is stored, with its invalid citation marked. */
+    private fun assertKeptAnswer(answer: String, events: List<AskEvent>, saved: List<SavedAsk>) {
+        assertEquals(answer, assertIs<AskEvent.Done>(events.last()).answer)
+        assertEquals(listOf(AskEvent.Citation("S999", false)), events.filterIsInstance<AskEvent.Citation>())
+        assertEquals(answer, saved.single().answer)
+        assertEquals(null, saved.single().correction)
     }
 
     @Test

@@ -535,9 +535,47 @@ class InvestigationServiceTest {
         val provider = FailingProvider
         val sv = service(tools(CollectionId("collection")), provider)
 
-        val events = sv.investigate(request()).toList()
+        val (events, records) = recordingLog { sv.investigate(request()).toList() }
 
-        assertEquals("LLM_REQUEST_FAILED", assertIs<InvestigateEvent.Error>(events.last()).code)
+        assertEquals(
+            InvestigateEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question: down"),
+            events.last(),
+        )
+        assertEquals(listOf("ProviderUnavailableError"), records.map { record -> record.keyValuePairs.single { it.key == "error_type" }.value })
+    }
+
+    @Test
+    fun `an unavailable search and an unexpected failure say what they are and are logged by type`() = runBlocking {
+        val failures = listOf(
+            infoscry.search.SearchUnavailableException("INDEX_REBUILD_REQUIRED", "rebuild the index") to
+                InvestigateEvent.Error("INDEX_REBUILD_REQUIRED", "rebuild the index"),
+            IllegalStateException("private detail") to
+                InvestigateEvent.Error("INVESTIGATE_FAILED", "the investigation could not be completed"),
+        )
+        failures.forEach { (failure, expected) ->
+            val provider = object : InvestigateProvider {
+                override fun stream(request: LlmRequest): Flow<LlmEvent> = kotlinx.coroutines.flow.flow { throw failure }
+                override suspend fun complete(request: LlmRequest): LlmCompletion = error("must not correct")
+            }
+
+            val (events, records) = recordingLog { service(tools(CollectionId("collection")), provider).investigate(request()).toList() }
+
+            assertEquals(expected, events.last())
+            val record = records.single()
+            assertEquals(failure::class.simpleName, record.keyValuePairs.single { it.key == "error_type" }.value)
+            assertTrue(record.throwableProxy == null && "private detail" !in record.formattedMessage + record.keyValuePairs)
+        }
+    }
+
+    private suspend fun <T> recordingLog(block: suspend () -> T): Pair<T, List<ch.qos.logback.classic.spi.ILoggingEvent>> {
+        val logger = org.slf4j.LoggerFactory.getLogger(InvestigationService::class.java) as ch.qos.logback.classic.Logger
+        val records = ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>().apply { start() }
+        logger.addAppender(records)
+        try {
+            return block() to records.list.toList()
+        } finally {
+            logger.detachAppender(records)
+        }
     }
 
     @Test

@@ -2,12 +2,15 @@ package infoscry.ask
 
 import infoscry.domain.CollectionId
 import infoscry.llm.ContextBudgetExceeded
+import infoscry.llm.LlmCompletion
 import infoscry.llm.LlmError
 import infoscry.llm.LlmEvent
 import infoscry.llm.LlmProfile
 import infoscry.llm.LlmRequest
 import infoscry.llm.LlmStreamingClient
 import infoscry.llm.TruncatedAnswer
+import infoscry.llm.answerFailureMessage
+import infoscry.llm.logAnswerFailure
 import infoscry.llm.requireDispatchable
 import infoscry.llm.LlmCompletionClient
 import infoscry.llm.PromptService
@@ -20,8 +23,12 @@ import infoscry.search.SearchHit
 import infoscry.search.SearchMode
 import infoscry.search.SearchOutcome
 import infoscry.search.SearchService
+import infoscry.search.SearchUnavailableException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 
 data class AskRequest(
     val collectionId: CollectionId,
@@ -156,29 +163,60 @@ class AskService(
                         }),
                     ), maxOutputTokens = request.profile.maxOutputTokens,
                 )
-                if (!budget.measure(request.profile, correction, stream = false).fits) throw ContextBudgetExceeded()
-                if (modelClient !is LlmCompletionClient) throw IllegalStateException("the configured provider cannot perform citation correction")
-                val correctionResult = modelClient.complete(correction)
-                finalAnswer = correctionResult.text
-                    .let { if (truncated || correctionResult.truncated) TruncatedAnswer.mark(it) else it }
-                correctionSnapshot = CorrectionSnapshot(
-                    answer = finalAnswer,
-                    usage = correctionResult.usage,
-                    citations = CitationValidator().validate(finalAnswer, packed.evidences),
-                )
-                validation = correctionSnapshot.citations
+                // The person has already read the answer, so a correction that cannot be made leaves it as it is,
+                // with its invalid citations marked, instead of turning it into an error and saving nothing.
+                val correctionResult = if (
+                    modelClient is LlmCompletionClient && budget.measure(request.profile, correction, stream = false).fits
+                ) {
+                    correctionOrNull(modelClient, correction)
+                } else {
+                    null
+                }
+                if (correctionResult != null) {
+                    // An empty correction was still paid for: its usage is kept, the answer stays.
+                    if (correctionResult.text.isNotBlank()) {
+                        finalAnswer = correctionResult.text
+                            .let { if (truncated || correctionResult.truncated) TruncatedAnswer.mark(it) else it }
+                    }
+                    correctionSnapshot = CorrectionSnapshot(
+                        answer = finalAnswer,
+                        usage = correctionResult.usage,
+                        citations = CitationValidator().validate(finalAnswer, packed.evidences),
+                    )
+                    validation = correctionSnapshot.citations
+                }
             }
             validation.valid.forEach { emit(AskEvent.Citation(it, true)) }
             validation.invalid.forEach { emit(AskEvent.Citation(it, false)) }
             persistence.save(request, finalAnswer, packed.evidences, initialUsage, initialCitations, RetrievalSnapshot.value(), correctionSnapshot)
             emit(AskEvent.Done(finalAnswer, packed.evidences))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (budgetFailure: ContextBudgetExceeded) {
             emit(AskEvent.Error("CONTEXT_BUDGET_EXCEEDED", "the request is too large for the configured model"))
         } catch (failure: LlmError) {
-            emit(AskEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question"))
+            LOGGER.logAnswerFailure("the model call of a question failed", failure)
+            emit(AskEvent.Error("LLM_REQUEST_FAILED", failure.answerFailureMessage()))
+        } catch (failure: SearchUnavailableException) {
+            LOGGER.logAnswerFailure("the search of a question is unavailable", failure)
+            emit(AskEvent.Error(failure.code, failure.remedy))
         } catch (failure: Exception) {
+            LOGGER.logAnswerFailure("a question could not be answered", failure)
             emit(AskEvent.Error("ASK_FAILED", "the question could not be answered"))
         }
+    }
+
+    private suspend fun correctionOrNull(client: LlmCompletionClient, correction: LlmRequest): LlmCompletion? = try {
+        client.complete(correction)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        LOGGER.logAnswerFailure("the citation correction of an answer failed; the answer is kept", failure)
+        null
+    }
+
+    private companion object {
+        val LOGGER: Logger = LoggerFactory.getLogger(AskService::class.java)
     }
 }
 

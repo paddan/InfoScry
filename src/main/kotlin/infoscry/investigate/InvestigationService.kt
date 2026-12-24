@@ -21,10 +21,15 @@ import infoscry.llm.ResolvedPrompt
 import infoscry.llm.RequestBudget
 import infoscry.llm.TokenUsage
 import infoscry.llm.TruncatedAnswer
+import infoscry.llm.answerFailureMessage
+import infoscry.llm.logAnswerFailure
 import infoscry.llm.requireDispatchable
+import infoscry.search.SearchUnavailableException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
 
 /**
  * One user turn of an Investigate conversation. A null [conversationId] starts a new conversation,
@@ -677,7 +682,8 @@ class InvestigationService(
                         omissionGroupLabels = pruned.omittedGroupIds,
                     ))
                     limitEvents.add(LimitEventSnapshot("LLM_REQUEST_FAILED", "${failure.message}"))
-                    emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question"))
+                    LOGGER.logAnswerFailure("the model call of an investigation failed", failure)
+                    emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", failure.answerFailureMessage()))
                     return
                 }
 
@@ -830,7 +836,8 @@ class InvestigationService(
                         omissionGroupLabels = omittedGroups.toList(),
                     ))
                     limitEvents.add(LimitEventSnapshot("LLM_REQUEST_FAILED", "${failure.message}"))
-                    emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question"))
+                    LOGGER.logAnswerFailure("the model call of an investigation failed", failure)
+                    emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", failure.answerFailureMessage()))
                     break
                 }
 
@@ -1051,12 +1058,24 @@ class InvestigationService(
     }.catch { failure ->
         when (failure) {
             is ContextBudgetExceeded -> emit(InvestigateEvent.Error("CONTEXT_BUDGET_EXCEEDED", "the request is too large for the configured model"))
-            is LlmError -> emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", "the configured model could not answer the question"))
-            else -> emit(InvestigateEvent.Error("INVESTIGATE_FAILED", "the investigation could not be completed"))
+            is LlmError -> {
+                LOGGER.logAnswerFailure("the model call of an investigation failed", failure)
+                emit(InvestigateEvent.Error("LLM_REQUEST_FAILED", failure.answerFailureMessage()))
+            }
+            is SearchUnavailableException -> {
+                LOGGER.logAnswerFailure("the search of an investigation is unavailable", failure)
+                emit(InvestigateEvent.Error(failure.code, failure.remedy))
+            }
+            else -> {
+                LOGGER.logAnswerFailure("an investigation could not be completed", failure)
+                emit(InvestigateEvent.Error("INVESTIGATE_FAILED", "the investigation could not be completed"))
+            }
         }
     }
 
     companion object {
+        private val LOGGER: Logger = LoggerFactory.getLogger(InvestigationService::class.java)
+
         /** Aliases of the shared defaults, kept for existing consumers and the focused tests. */
         const val MAX_ROUNDS = InvestigationLimits.DEFAULT_MAX_TOOL_ROUNDS
         const val MAX_TOOL_CALLS = InvestigationLimits.DEFAULT_MAX_TOOL_CALLS
