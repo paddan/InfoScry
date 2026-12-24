@@ -2,6 +2,7 @@ package infoscry.extract
 
 import infoscry.domain.DocumentId
 import infoscry.domain.SourceLocation
+import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
@@ -9,6 +10,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.onEach
@@ -189,6 +191,27 @@ class TextExtractorsTest {
         assertContains(units[0].unit.extractedText, "Ingress.")
         assertEquals(SourceLocation.HtmlSection(listOf("Rubrik")), units[1].unit.locator)
         assertContains(units[1].unit.extractedText, "Text.")
+    }
+
+    @Test
+    fun `html keeps inline text beside a heading, under that heading`() {
+        val source = source(
+            "inline.html",
+            "<html><body>Ingress <b>fet</b>.<div><h2>T</h2>before <i>ITALIC</i>, <a href=\"https://x.test\">LINK</a> after" +
+                "<p>Block.</p>tail<span> SPAN</span><br>rad</div><a><h3>U</h3></a><em>slut</em></body></html>",
+        )
+        val probe = PermitProbeBoundary()
+
+        val units = units(collect(HtmlExtractor(), inputFor(source, probe), probe))
+
+        assertEquals(
+            listOf(
+                emptyList<String>() to "Ingress fet.",
+                listOf("T") to "T\nbefore ITALIC, LINK after\nBlock.\ntail SPAN rad",
+                listOf("T", "U") to "U\nslut",
+            ),
+            units.map { (it.unit.locator as SourceLocation.HtmlSection).headingPath to it.unit.extractedText },
+        )
     }
 
     @Test
@@ -524,6 +547,62 @@ class TextExtractorsTest {
         )
     }
 
+    @Test
+    fun `text in an older encoding is read as what it says`() {
+        val charsets = listOf("ISO-8859-1", "windows-1252", "UTF-16LE", "UTF-16BE", "UTF-8")
+        charsets.forEach { name ->
+            val charset = Charset.forName(name)
+            val mark = if (name.startsWith("UTF")) "\uFEFF" else ""
+            mapOf(
+                "txt" to "Räksmörgås på ön",
+                "md" to "# Räksmörgås på ön",
+                "csv" to "namn,ort\nRäksmörgås på ön,Malmö",
+                "html" to "<html><body><p>Räksmörgås på ön</p></body></html>",
+                "json" to """{"rätt":"Räksmörgås på ön"}""",
+            ).forEach { (extension, text) ->
+                val source = bytes("$name.$extension", (mark + text).toByteArray(charset))
+                val probe = PermitProbeBoundary()
+                val extractor = when (extension) {
+                    "txt" -> PlainTextExtractor()
+                    "md" -> MarkdownExtractor()
+                    "csv" -> CsvExtractor()
+                    "html" -> HtmlExtractor()
+                    else -> TextualFallbackExtractor()
+                }
+
+                val events = collect(extractor, inputFor(source, probe), probe)
+
+                val read = units(events).single().unit.extractedText
+                assertContains(read, "Räksmörgås på ön", message = "$extension in $name")
+                assertFalse(read.startsWith("\uFEFF"), "$extension in $name kept its byte order mark")
+                assertEquals(
+                    when (name) { "UTF-8" -> null; "ISO-8859-1" -> "windows-1252"; else -> name },
+                    (events.last() as ExtractionEvent.Finished).metadata["charset"],
+                    "$extension in $name has to say which encoding was assumed",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the encoding a page declares is used when the bytes are not utf-8`() {
+        val source = bytes(
+            "kyrillisk.html",
+            "<html><head><meta charset=\"windows-1251\"></head><body><p>Привет</p></body></html>".toByteArray(Charset.forName("windows-1251")),
+        )
+        val probe = PermitProbeBoundary()
+
+        assertEquals("Привет", units(collect(HtmlExtractor(), inputFor(source, probe), probe)).single().unit.extractedText)
+    }
+
+    @Test
+    fun `bytes no supported encoding can produce are refused rather than replaced`() {
+        val source = bytes("skadad.txt", byteArrayOf('a'.code.toByte(), 0x81.toByte(), 'b'.code.toByte()))
+        val probe = PermitProbeBoundary()
+
+        assertFailsWith<CharacterCodingException> { collect(PlainTextExtractor(), inputFor(source, probe), probe) }
+    }
+
     private fun extractorsWithFixtures(): List<Pair<String, DocumentExtractor>> = listOf(
         "sample.txt" to PlainTextExtractor(),
         "sample.md" to MarkdownExtractor(),
@@ -577,10 +656,12 @@ class TextExtractorsTest {
     }
 
     /** Writes a file whose exact bytes matter, for the cases a committed fixture cannot carry. */
-    private fun source(name: String, text: String): Path {
+    private fun source(name: String, text: String): Path = bytes(name, text.toByteArray())
+
+    private fun bytes(name: String, content: ByteArray): Path {
         val target = directory.resolve("managed").resolve(name)
         Files.createDirectories(target.parent)
-        Files.writeString(target, text)
+        Files.write(target, content)
         return target
     }
 }

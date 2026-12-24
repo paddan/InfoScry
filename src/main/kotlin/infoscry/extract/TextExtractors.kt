@@ -14,6 +14,7 @@ import org.apache.commons.csv.CSVRecord
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.TextNode
 import org.jsoup.safety.Safelist
 
 /**
@@ -88,7 +89,8 @@ class PlainTextExtractor(
         var position = 0
         var total = 0
         var nextLine = 1
-        Files.newBufferedReader(input.managedPath, Charsets.UTF_8).use { reader ->
+        val encoding = TextEncoding.of(input.managedPath)
+        encoding.newReader(input.managedPath).use { reader ->
             val lines = SourceLines(reader)
             // The first line is read before the permit opens so that a document's last batch is not
             // followed by a permit taken only to discover that the file ended: a permit is for work.
@@ -125,7 +127,7 @@ class PlainTextExtractor(
             }
         }
         input.boundary.unit {
-            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "plain-text"), totalUnits = total))
+            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "plain-text") + encoding.metadata, totalUnits = total))
         }
     }
 
@@ -179,7 +181,8 @@ class MarkdownExtractor : DocumentExtractor {
     override fun extract(input: ExtractionInput): Flow<ExtractionEvent> = flow {
         var position = 0
         var total = 0
-        Files.newBufferedReader(input.managedPath, Charsets.UTF_8).use { reader ->
+        val encoding = TextEncoding.of(input.managedPath)
+        encoding.newReader(input.managedPath).use { reader ->
             val sections = MarkdownSections(SourceLines(reader))
             var section: MarkdownSections.Section? = sections.next()
             while (section != null) {
@@ -208,7 +211,7 @@ class MarkdownExtractor : DocumentExtractor {
             }
         }
         input.boundary.unit {
-            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "markdown"), totalUnits = total))
+            emit(ExtractionEvent.Finished(metadata = mapOf(EXTRACTOR_METADATA to "markdown") + encoding.metadata, totalUnits = total))
         }
     }
 }
@@ -360,8 +363,9 @@ class HtmlExtractor(
             }
             return@flow
         }
-        val document = Jsoup.parse(Files.readString(input.managedPath, Charsets.UTF_8))
-        val metadata = documentMetadata(document)
+        val encoding = TextEncoding.of(input.managedPath, declared = true)
+        val document = Jsoup.parse(encoding.read(input.managedPath))
+        val metadata = documentMetadata(document) + encoding.metadata
         val sections = HtmlSections.sectionsOf(HtmlSanitizer.sanitize(document))
         var position = 0
         var total = 0
@@ -417,8 +421,8 @@ class HtmlExtractor(
  *
  * The walk has to avoid two ways of reporting the same text twice: a block element reports the text of
  * everything inside it, so a nested block must not report it again, and a wrapper that only exists to hold
- * headings must not report the headings' text on top of the heading sections. The first is handled by
- * remembering which elements were claimed, the second by treating such a wrapper as transparent.
+ * headings must not report the headings' text on top of the heading sections. The first is handled by not
+ * descending into a block that was reported, the second by walking such a wrapper child by child.
  *
  * It is shared with the e-book reader rather than copied there: a chapter of an EPUB is an XHTML document
  * with the same shape as a web page, and two walks would eventually disagree about what a heading path is,
@@ -459,36 +463,46 @@ internal object HtmlSections {
         return sections
     }
 
-    private fun entriesOf(document: Document): List<Entry> {
-        val body = document.body()
-        val entries = mutableListOf<Entry>()
-        val claimed = mutableSetOf<Element>()
-        body.getAllElements().forEach { element ->
-            val level = headingLevel(element.normalName())
-            if (level != null) {
-                // `element` is itself Iterable, so `claimed += element` would add its children instead.
-                claimed.add(element)
-                entries += Entry.Heading(level = level, title = element.text().trim())
-                return@forEach
-            }
-            if (element.normalName() !in BLOCK_TAGS) return@forEach
-            if (hasClaimedAncestor(element, claimed)) return@forEach
-            if (element.select(HEADINGS).isNotEmpty()) {
-                // A wrapper around headings: it reports only the text that is not inside one of them, so
-                // the headings can open their own sections without the wrapper repeating them.
-                val own = element.ownText().trim()
-                if (own.isNotEmpty()) entries += Entry.Text(own)
-                return@forEach
-            }
-            claimed.add(element)
+    private fun entriesOf(document: Document): List<Entry> =
+        mutableListOf<Entry>().also { entries -> collect(document.body(), entries) }
+
+    /**
+     * Adds what [element] says, in document order.
+     *
+     * A heading and a block without headings each report their whole text once. Anything around a heading is
+     * walked child by child: text and inline markup between two blocks is gathered into one entry where it
+     * stands, so it lands under the heading it follows and no `<b>` or `<a>` in it is lost.
+     */
+    private fun collect(element: Element, entries: MutableList<Entry>) {
+        val level = headingLevel(element.normalName())
+        if (level != null) {
+            entries += Entry.Heading(level = level, title = element.text().trim())
+            return
+        }
+        if (element.normalName() in BLOCK_TAGS && element.select(HEADINGS).isEmpty()) {
             val text = element.text().trim()
             if (text.isNotEmpty()) entries += Entry.Text(text)
+            return
         }
-        return entries
+        val inline = StringBuilder()
+        fun flushInline() {
+            val text = inline.toString().replace(WHITESPACE_RUN, " ").trim()
+            if (text.isNotEmpty()) entries += Entry.Text(text)
+            inline.setLength(0)
+        }
+        element.childNodes().forEach { child ->
+            when {
+                child is TextNode -> inline.append(child.wholeText)
+                child !is Element -> Unit
+                child.getAllElements().any { it.normalName() in STRUCTURAL_TAGS } -> {
+                    flushInline()
+                    collect(child, entries)
+                }
+                else -> inline.append(child.wholeText())
+            }
+        }
+        flushInline()
     }
-
-    private fun hasClaimedAncestor(element: Element, claimed: Set<Element>): Boolean =
-        element.parents().any { it in claimed }
 
     private fun headingLevel(tag: String): Int? = when (tag) {
         "h1" -> 1
@@ -502,6 +516,8 @@ internal object HtmlSections {
 
     private val HEADINGS = "h1, h2, h3, h4, h5, h6"
 
+    private val WHITESPACE_RUN = Regex("\\s+")
+
     /**
      * Elements whose text is a block of its own. A table reports its whole content once rather than one
      * row at a time, because a cited cell without its header row is not evidence of anything.
@@ -512,6 +528,9 @@ internal object HtmlSections {
         "tbody", "tr", "td", "th", "blockquote", "pre", "address", "summary", "details", "fieldset",
         "legend", "form",
     )
+
+    /** What ends a run of inline text: a block or a heading, wherever it is nested. */
+    private val STRUCTURAL_TAGS: Set<String> = BLOCK_TAGS + setOf("h1", "h2", "h3", "h4", "h5", "h6")
 
     private sealed interface Entry {
 
@@ -548,7 +567,8 @@ class CsvExtractor(private val rowsPerUnit: Int = DEFAULT_ROWS_PER_UNIT) : Docum
     override fun extract(input: ExtractionInput): Flow<ExtractionEvent> = flow {
         var position = 0
         var total = 0
-        Files.newBufferedReader(input.managedPath, Charsets.UTF_8).use { reader ->
+        val encoding = TextEncoding.of(input.managedPath)
+        encoding.newReader(input.managedPath).use { reader ->
             val table = CsvTable(reader, delimiterFor(input.managedPath))
             val header = table.header
             val name = tableName(input.managedPath)
@@ -590,7 +610,7 @@ class CsvExtractor(private val rowsPerUnit: Int = DEFAULT_ROWS_PER_UNIT) : Docum
         input.boundary.unit {
             emit(
                 ExtractionEvent.Finished(
-                    metadata = mapOf(EXTRACTOR_METADATA to "csv"),
+                    metadata = mapOf(EXTRACTOR_METADATA to "csv") + encoding.metadata,
                     totalUnits = total,
                 ),
             )
