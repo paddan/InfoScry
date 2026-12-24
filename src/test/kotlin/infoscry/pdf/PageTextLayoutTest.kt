@@ -205,7 +205,7 @@ class PageTextLayoutTest {
     fun `provenance mismatch is a distinct exception, not the structural IllegalArgumentException`() {
         val layout = layoutOf()
         val error = assertFailsWith<PageTextLayoutProvenanceException> { layout.verifiedAgainst("other text") }
-        assertTrue(error !is IllegalArgumentException, "a provenance mismatch must not be an IllegalArgumentException")
+        assertFalse(IllegalArgumentException::class.isInstance(error), "a provenance mismatch must not be an IllegalArgumentException")
     }
 
     @Test
