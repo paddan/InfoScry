@@ -77,7 +77,7 @@ internal class TextEncoding private constructor(private val charset: Charset, pr
         private fun decodes(path: Path, charset: Charset): Boolean = try {
             open(path, charset, 0).use { reader ->
                 val buffer = CharArray(DEFAULT_BUFFER_SIZE)
-                while (reader.read(buffer) >= 0) Unit
+                while (reader.read(buffer) >= 0) continue
             }
             true
         } catch (invalid: CharacterCodingException) {
