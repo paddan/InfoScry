@@ -209,6 +209,34 @@ class EbookExtractorsTest {
         )
     }
 
+    @Test
+    fun `a book that keeps its text and its pictures in sibling directories is read whole`() = runBlocking {
+        val spy = EbookOcrSpy(text = "Plansch")
+        val probe = probe()
+        val book = directory.resolve("siblings.epub")
+        ZipOutputStream(Files.newOutputStream(book)).use { zip ->
+            fun write(name: String, text: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray(StandardCharsets.UTF_8))
+                zip.closeEntry()
+            }
+            write("META-INF/container.xml", """<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>""")
+            write(
+                "OEBPS/content.opf",
+                """<package><manifest><item id="a" href="Text/a.xhtml"/><item id="b" href="../Extra/b.xhtml"/></manifest>""" +
+                    """<spine><itemref idref="a"/><itemref idref="b"/></spine></package>""",
+            )
+            write("OEBPS/Text/a.xhtml", """<html><body><img src="../Images/p.png"/></body></html>""")
+            write("Extra/b.xhtml", "<html><body><h1>Bilaga</h1><p>Utanför mappen.</p></body></html>")
+            zip.storedPicture("OEBPS/Images/p.png")
+        }
+
+        val events = collect(EpubExtractor(spy.seam), inputFor(book, probe), probe)
+
+        assertEquals(emptyList(), failures(events), "the picture beside the text directory was not found")
+        assertEquals(listOf("Plansch", "Bilaga\nUtanför mappen."), units(events).map { it.unit.extractedText })
+    }
+
     // ---- A chapter that is only a picture ----------------------------------------------------------
 
     @Test
