@@ -3,8 +3,10 @@ package infoscry.storage
 import infoscry.domain.ApiFaultException
 import infoscry.domain.ApiStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * A mutating command could not be admitted because InfoScry is running exclusive maintenance.
@@ -137,22 +139,31 @@ class MutationCoordinator {
             maintenanceSignal = CompletableDeferred()
             prepareDrainLocked()
         }
-        drained.await()
-
+        // The wait is inside the try: a caller cancelled while stages drain already owns the gate, and
+        // leaving without releasing it would refuse every mutation until the process restarts.
         try {
+            drained.await()
             return block()
         } finally {
-            val waiting = gate.withLock {
-                maintenanceInProgress = null
-                drainSignal = null
-                maintenanceSignal.also { maintenanceSignal = null }
+            // Taking the gate suspends, and a cancelled coroutine would otherwise not get it back.
+            val waiting = withContext(NonCancellable) {
+                gate.withLock {
+                    maintenanceInProgress = null
+                    drainSignal = null
+                    maintenanceSignal.also { maintenanceSignal = null }
+                }
             }
             waiting?.complete(Unit)
         }
     }
 
-    /** Leaves the shared permit and wakes maintenance when this was the last stage inside. */
-    private suspend fun releaseStage() {
+    /**
+     * Leaves the shared permit and wakes maintenance when this was the last stage inside.
+     *
+     * Not cancellable: a cancelled stage that lost the race for the gate would keep its permit forever, and
+     * the next maintenance would wait for a stage that no longer exists.
+     */
+    private suspend fun releaseStage() = withContext(NonCancellable) {
         val drained = gate.withLock {
             activeStages--
             check(activeStages >= 0) { "mutation stages were released more often than admitted" }
@@ -163,6 +174,7 @@ class MutationCoordinator {
             }
         }
         drained?.complete(Unit)
+        Unit
     }
 
     private fun prepareDrainLocked(): CompletableDeferred<Unit> {

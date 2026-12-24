@@ -1,12 +1,17 @@
 package infoscry.storage
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -236,9 +241,54 @@ class MutationCoordinatorTest {
         withTimeout(TIMEOUT_MILLIS) { maintenance.await() }
     }
 
+    @Test
+    fun `maintenance cancelled while it waits for the drain releases the gate`() = runBlocking {
+        val coordinator = MutationCoordinator()
+        val stageStarted = CompletableDeferred<Unit>()
+        val releaseStage = CompletableDeferred<Unit>()
+        val stage = launch {
+            coordinator.withMutation {
+                stageStarted.complete(Unit)
+                releaseStage.await()
+            }
+        }
+        withTimeout(TIMEOUT_MILLIS) { stageStarted.await() }
+        val maintenance = launch { coordinator.withExclusiveMaintenance("reindex") { error("must never start") } }
+        withTimeout(TIMEOUT_MILLIS) {
+            while (coordinator.maintenanceInProgress == null) delay(POLL_MILLIS)
+        }
+        val waiting = async { coordinator.awaitMutation { "job stage" } }
+
+        maintenance.cancelAndJoin()
+
+        assertNull(coordinator.maintenanceInProgress, "a cancelled maintenance still owns the gate")
+        assertEquals("mutation", coordinator.withMutation { "mutation" })
+        assertEquals("job stage", withTimeout(TIMEOUT_MILLIS) { waiting.await() })
+        releaseStage.complete(Unit)
+        stage.join()
+        assertEquals("next", withTimeout(TIMEOUT_MILLIS) { coordinator.withExclusiveMaintenance("reindex") { "next" } })
+    }
+
+    @Test
+    fun `stages cancelled under contention all give their permit back`() = runBlocking {
+        val coordinator = MutationCoordinator()
+        withContext(Dispatchers.Default) {
+            repeat(CANCELLED_STAGES) {
+                launch {
+                    val stage = launch { coordinator.withMutation { awaitCancellation() } }
+                    yield()
+                    stage.cancelAndJoin()
+                }
+            }
+        }
+
+        assertEquals("ran", withTimeout(TIMEOUT_MILLIS) { coordinator.withExclusiveMaintenance("reindex") { "ran" } })
+    }
+
     private companion object {
         const val TIMEOUT_MILLIS = 5_000L
         const val HOLD_MILLIS = 50L
         const val POLL_MILLIS = 5L
+        const val CANCELLED_STAGES = 20_000
     }
 }
