@@ -67,11 +67,12 @@ class ReindexService(
     private val maxChunksPerDocument: Int = MAX_CHUNKS_PER_DOCUMENT,
 ) {
 
+    /** Rebuilds [request]'s scope once maintenance already running has finished: a job waits, it is not refused. */
     suspend fun reindex(
         request: ReindexRequest,
         onProgress: suspend (ReindexProgress) -> Unit = {},
         observe: (ReindexStep) -> Unit = {},
-    ): ReindexResult = mutations.withExclusiveMaintenance("reindex the search index") {
+    ): ReindexResult = mutations.awaitExclusiveMaintenance("reindex the search index") {
         val index = index()
         val vectorsAreCurrent = index.schemaStatus is SchemaStatus.Ready
         if (request.collectionId != null && !vectorsAreCurrent) {

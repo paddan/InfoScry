@@ -208,6 +208,19 @@ class DeletionStore(private val database: Database) {
         return get(id) ?: throw NoSuchElementException("no deletion operation with id $id")
     }
 
+    /** Forgets why [id] stopped, because it is being taken up again; its phase is left to whoever runs it. */
+    fun clearError(id: String) {
+        database.transaction { connection ->
+            connection.prepareStatement(
+                "UPDATE deletion_operations SET last_error = NULL, error_code = NULL, updated_at = ? WHERE id = ?",
+            ).use { statement ->
+                statement.setString(1, Instants.now())
+                statement.setString(2, id)
+                statement.executeUpdate()
+            }
+        }
+    }
+
     /**
      * Records why a phase could not be completed, leaving the phase itself untouched: the phase says
      * what is true on disk, and the error says what stopped the next step. Recovery retries the same

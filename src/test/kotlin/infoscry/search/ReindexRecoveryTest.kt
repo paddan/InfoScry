@@ -22,6 +22,11 @@ import infoscry.embedding.TestDocumentEmbedder
 import infoscry.extract.ContentUnitDraft
 import infoscry.extract.ExtractionFingerprint
 import infoscry.extract.ExtractionSettings
+import infoscry.domain.JobState
+import infoscry.domain.JobType
+import infoscry.jobs.JobRunner
+import infoscry.jobs.ReindexJobHandler
+import infoscry.jobs.ReindexJobPayload
 import infoscry.storage.Instants
 import infoscry.storage.MaintenanceInProgressException
 import java.nio.file.Files
@@ -280,6 +285,40 @@ class ReindexRecoveryTest {
                 closed.mutations.withMutation { }
                 closed.collectionService.deleteConfirmed(collectionA, COLLECTION_A)
             }
+        }
+    }
+
+    @Test
+    fun `two rebuild jobs claimed together run one after the other and both complete`() {
+        val (context, collectionA, collectionB) = openSeededArchive(collections = 2, documentsPerCollection = 1)
+        context.use { closed ->
+            markChunkingStale(closed, collectionA)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val service = reindexService(closed) { BlockingDocumentEmbedder(entered, release) }
+            fun enqueue(collection: CollectionId) = closed.jobs.enqueue(
+                JobType.REINDEX, collection, ReindexJobPayload(collection.value).encode(), total = 0,
+            ).id
+            val jobs = listOf(enqueue(collectionA), enqueue(collectionB!!))
+
+            JobRunner(closed.jobs, closed.collections, closed.mutations, ReindexJobHandler(service), pollIntervalMillis = 5).use { runner ->
+                runner.start()
+                runBlocking {
+                    withTimeout(SCREEN_TIMEOUT_MILLIS) {
+                        entered.await()
+                        while (jobs.any { closed.jobs.get(it)!!.state == JobState.QUEUED }) delay(5)
+                        // Long enough for the second attempt to have met the maintenance the first one holds.
+                        delay(200)
+                        release.complete(Unit)
+                        while (jobs.any { closed.jobs.get(it)!!.state in setOf(JobState.QUEUED, JobState.RUNNING) }) delay(5)
+                    }
+                }
+            }
+
+            assertEquals(
+                listOf(JobState.COMPLETE to null, JobState.COMPLETE to null),
+                jobs.map { id -> closed.jobs.get(id)!!.let { it.state to it.errorCode } },
+            )
         }
     }
 

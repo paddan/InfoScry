@@ -28,7 +28,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -81,8 +82,6 @@ class DocumentService(
      */
     private val deletionsInProgress = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private var runningDeletion: kotlinx.coroutines.Job? = null
-
     /**
      * Admits one document deletion durably and returns as soon as that admission is recorded.
      *
@@ -93,7 +92,7 @@ class DocumentService(
      *
      * A repeated confirmation of the same set of documents is that operation, not a second one. The set
      * is compared before the documents are validated, because a retry after their rows are gone must
-     * still find the operation it is repeating rather than a 404.
+     * still find the operation it is repeating rather than a 404. One that had stopped is taken up again.
      */
     suspend fun requestDeletion(
         collectionId: CollectionId,
@@ -101,10 +100,10 @@ class DocumentService(
         requestedBy: infoscry.account.UserId? = null,
     ): DeletionOperation {
         requireMutationsAllowed()
-        existingFor(collectionId, documentIds)?.let { return it }
+        existingFor(collectionId, documentIds)?.let { return resumeIfStopped(it) }
 
         val admitted = CompletableDeferred<DeletionOperation>()
-        runningDeletion = deletionsInProgress.launch {
+        deletionsInProgress.launch {
             try {
                 coordinator.withExclusiveMaintenance(
                     "delete ${documentIds.size} document(s) from ${collectionId.value}",
@@ -152,8 +151,7 @@ class DocumentService(
 
     /** Stops deletions this process was running; what is left of them stays durable for the next start. */
     override fun close() {
-        deletionsInProgress.cancel()
-        runBlocking { runningDeletion?.join() }
+        runBlocking { deletionsInProgress.coroutineContext.job.cancelAndJoin() }
     }
 
     /**
@@ -447,6 +445,25 @@ class DocumentService(
     }
 
     /**
+     * The answer to a repeated request for [existing]: the same operation, taken up again if it had stopped.
+     *
+     * A running deletion holds exclusive maintenance until it ends and records why when it stops, so one with an
+     * error, or one nothing is running, is work nobody is doing. Its admission is already durable, so the caller
+     * is answered at once and the rest waits its turn behind other maintenance. Taking one up twice is harmless:
+     * the phases run one at a time, and a finished operation has none left.
+     */
+    private fun resumeIfStopped(existing: DeletionOperation): DeletionOperation {
+        if (existing.errorCode == null && coordinator.maintenanceInProgress != null) return existing
+        deletions.clearError(existing.id)
+        deletionsInProgress.launch {
+            coordinator.awaitExclusiveMaintenance("finish a document deletion") {
+                deletions.get(existing.id)?.let { operation -> finishDeletion(operation) }
+            }
+        }
+        return deletions.get(existing.id) ?: existing
+    }
+
+    /**
      * Runs what is left of [operation] and records why it stopped, if it did.
      *
      * Never throws: this runs after the caller's answer, so a failure is a state to record rather than
@@ -454,6 +471,7 @@ class DocumentService(
      */
     private suspend fun finishDeletion(operation: DeletionOperation) {
         try {
+            requireMutationsAllowed()
             rollForward(operation)
         } catch (cancelled: CancellationException) {
             throw cancelled

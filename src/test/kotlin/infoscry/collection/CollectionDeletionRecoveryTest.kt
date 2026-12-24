@@ -44,6 +44,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -232,6 +233,28 @@ class CollectionDeletionRecoveryTest {
             assertTrue(report.blocked.isEmpty(), "a working index removers finishes the deletion")
             assertEquals(DeletionPhase.DONE, reopened.deletions.get(operationId!!)?.phase)
             assertTrue(parkedDirectories(reopened.paths).isEmpty(), "the parked files are purged")
+        }
+    }
+
+    @Test
+    fun `asking again for a collection deletion that stopped finishes it without a restart`() {
+        val failures = java.util.concurrent.atomic.AtomicInteger(1)
+        val index = CollectionIndexRemover { if (failures.getAndDecrement() > 0) throw IOException("the index is unavailable") }
+        AppContext.open(dataDir, index).use { context ->
+            runBlocking {
+                val collection = context.collectionService.create(COLLECTION_NAME)
+                context.library.importFile(collection.id, writeSource())
+                val stopped = context.collectionService.requestDeletion(collection.id, COLLECTION_NAME)
+                withTimeout(20_000) { while (context.deletions.get(stopped.id)?.errorCode == null) delay(10) }
+
+                // The collection's row is already gone, so there is no name left to confirm.
+                val again = context.collectionService.requestDeletion(collection.id, COLLECTION_NAME)
+
+                assertEquals(stopped.id, again.id, "it is the same deletion, resumed")
+                withTimeout(20_000) { while (context.deletions.get(stopped.id)?.phase != DeletionPhase.DONE) delay(10) }
+                assertNull(context.deletions.get(stopped.id)?.errorCode)
+                assertTrue(parkedDirectories(context.paths).isEmpty())
+            }
         }
     }
 

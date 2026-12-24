@@ -190,6 +190,48 @@ class DocumentDeletionRecoveryTest {
     }
 
     @Test
+    fun `asking again for a deletion that stopped finishes it without a restart`() {
+        val failures = java.util.concurrent.atomic.AtomicInteger(1)
+        val index = DocumentIndexRemover { if (failures.getAndDecrement() > 0) throw IOException("the index is unavailable") }
+        AppContext.open(dataDir, documentIndex = index).use { context ->
+            val staged = stage(context)
+            runBlocking {
+                val stopped = context.documentService.requestDeletion(staged.collectionId, listOf(staged.target))
+                withTimeout(20_000) { while (context.deletions.get(stopped.id)?.errorCode == null) delay(10) }
+                assertEquals(DeletionPhase.DB_DELETED, context.deletions.get(stopped.id)?.phase)
+
+                val again = context.documentService.requestDeletion(staged.collectionId, listOf(staged.target))
+
+                assertEquals(stopped.id, again.id, "it is the same deletion, resumed")
+                assertNull(again.errorCode, "a deletion that is running again no longer reports the old failure")
+                assertEquals(DeletionPhase.DONE, awaitDeletion(context, stopped.id).phase)
+            }
+        }
+    }
+
+    @Test
+    fun `asking again while the deletion runs answers with it and does not start a second one`() {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val removals = java.util.concurrent.atomic.AtomicInteger()
+        val index = DocumentIndexRemover { removals.incrementAndGet(); entered.complete(Unit); release.await() }
+        AppContext.open(dataDir, documentIndex = index).use { context ->
+            val staged = stage(context)
+            runBlocking {
+                val running = context.documentService.requestDeletion(staged.collectionId, listOf(staged.target))
+                withTimeout(20_000) { entered.await() }
+
+                val again = context.documentService.requestDeletion(staged.collectionId, listOf(staged.target))
+
+                assertEquals(running.id, again.id)
+                release.complete(Unit)
+                awaitDeletion(context, running.id)
+                assertEquals(1, removals.get())
+            }
+        }
+    }
+
+    @Test
     fun `a database failure leaves the deletion at its last durable phase`() {
         var operationId: String? = null
 

@@ -748,6 +748,42 @@ class SearchRoutesTest {
         assertContains(body, "\"jobId\":")
     }
 
+    @Test
+    fun `asking for a rebuild that is already queued answers with that job, one per scope`() = runBlocking {
+        suspend fun reindex(body: String): String {
+            val response = harness.request(HttpMethod.Post, "/api/reindex", body, Credential.BEARER)
+            assertEquals(HttpStatusCode.Accepted, response.status, response.bodyAsText())
+            return Json.parseToJsonElement(response.bodyAsText()).jsonObject["jobId"]!!.jsonPrimitive.content
+        }
+
+        val collection = reindex("""{"collection":"Default"}""")
+        val everything = reindex("{}")
+
+        assertEquals(collection, reindex("""{"collection":"Default"}"""))
+        assertEquals(everything, reindex("{}"))
+        assertTrue(collection != everything, "a rebuild of everything is not a rebuild of one collection")
+        assertEquals(2, harness.context.jobs.listActive(10).size)
+
+        harness.context.jobs.cancel(infoscry.domain.JobId(collection))
+        assertTrue(reindex("""{"collection":"Default"}""") != collection, "a stopped rebuild does not block a new one")
+    }
+
+    @Test
+    fun `asking for a rebuild that is running answers with it instead of refusing because of it`() = runBlocking {
+        val first = harness.request(HttpMethod.Post, "/api/reindex", "{}", Credential.BEARER).bodyAsText()
+        val running = harness.context.jobs.claimNextQueued()!!
+
+        harness.context.mutations.withExclusiveMaintenance("reindex the search index") {
+            val again = harness.request(HttpMethod.Post, "/api/reindex", "{}", Credential.BEARER)
+
+            assertEquals(HttpStatusCode.Accepted, again.status, again.bodyAsText())
+            assertContains(first, running.id.value)
+            assertContains(again.bodyAsText(), running.id.value)
+            val other = harness.request(HttpMethod.Post, "/api/reindex", """{"collection":"Default"}""", Credential.BEARER)
+            assertEquals(HttpStatusCode.Locked, other.status, "another rebuild is still refused while one runs")
+        }
+    }
+
     /** Seeds one unit in the Default collection and indexes it, returning the document and unit ids. */
     private suspend fun seedUnit(
         document: String,

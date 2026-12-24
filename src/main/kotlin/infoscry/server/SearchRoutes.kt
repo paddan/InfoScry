@@ -104,31 +104,37 @@ fun Route.configureSearchRoutes(context: AppContext, coordinator: MutationCoordi
         }
     }
 
+    // Two requests arriving together must not both find no rebuild and queue one each.
+    val enqueueLock = Any()
     route("/api/reindex") {
         post {
             call.handle {
                 val request = call.receiveJson<ReindexApiRequest>()
-                // Enqueueing is a write, so it is admitted through the gate like any other mutation: a
-                // rebuild already running is exclusive maintenance, and another one queueing behind it
-                // would be a job whose whole purpose is to wait for itself.
                 // Rebuilding one collection is its owner's call; rebuilding every collection is an administrator's.
                 if (request.collection == null) call.requireAdministrator()
                 else call.requireCollectionRole(request.collection, infoscry.account.CollectionRole.OWNER)
-                coordinator.withMutation {
-                    val collectionId = request.collection?.let { reference ->
-                        context.collectionService.requireActiveByNameOrId(reference).id
-                    }
-                    val job = context.jobs.enqueue(
-                        type = JobType.REINDEX,
-                        collectionId = collectionId,
-                        payload = ReindexJobPayload(collectionId?.value).encode(),
-                        total = 0,
-                    )
-                    call.respondJson(
-                        HttpStatusCode.Accepted,
-                        ReindexAcceptedResponse(accepted = true, jobId = job.id.value, state = job.state.name),
-                    )
+                fun requestedCollection() = request.collection?.let { reference ->
+                    context.collectionService.requireActiveByNameOrId(reference).id
                 }
+                // A rebuild of this scope that is queued or running is the answer. It is looked for before the
+                // gate, because a running one is the very maintenance the gate would refuse this request for.
+                val job = context.jobs.activeReindex(requestedCollection())
+                    // Enqueueing is a write, so it is admitted through the gate like any other mutation.
+                    ?: coordinator.withMutation {
+                        val collectionId = requestedCollection()
+                        synchronized(enqueueLock) {
+                            context.jobs.activeReindex(collectionId) ?: context.jobs.enqueue(
+                                type = JobType.REINDEX,
+                                collectionId = collectionId,
+                                payload = ReindexJobPayload(collectionId?.value).encode(),
+                                total = 0,
+                            )
+                        }
+                    }
+                call.respondJson(
+                    HttpStatusCode.Accepted,
+                    ReindexAcceptedResponse(accepted = true, jobId = job.id.value, state = job.state.name),
+                )
             }
         }
     }

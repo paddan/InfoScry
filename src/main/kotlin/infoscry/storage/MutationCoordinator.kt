@@ -133,12 +133,40 @@ class MutationCoordinator {
      */
     suspend fun <T> withExclusiveMaintenance(operation: String, block: suspend () -> T): T {
         val drained = gate.withLock {
-            val current = maintenanceInProgress
-            if (current != null) throw MaintenanceInProgressException(current)
-            maintenanceInProgress = operation
-            maintenanceSignal = CompletableDeferred()
-            prepareDrainLocked()
+            maintenanceInProgress?.let { current -> throw MaintenanceInProgressException(current) }
+            beginMaintenanceLocked(operation)
         }
+        return maintain(drained, block)
+    }
+
+    /**
+     * Runs [block] as the only writer from a background job: waits for maintenance already running to finish
+     * instead of being refused, because nobody is waiting for the job's answer and refusing it would fail the job.
+     * The caller must not itself be inside maintenance, which would wait for itself.
+     */
+    suspend fun <T> awaitExclusiveMaintenance(operation: String, block: suspend () -> T): T {
+        while (true) {
+            var waitFor: CompletableDeferred<Unit>? = null
+            val drained = gate.withLock {
+                if (maintenanceInProgress == null) {
+                    beginMaintenanceLocked(operation)
+                } else {
+                    waitFor = maintenanceSignal ?: CompletableDeferred<Unit>().also { maintenanceSignal = it }
+                    null
+                }
+            }
+            if (drained != null) return maintain(drained, block)
+            waitFor?.await()
+        }
+    }
+
+    private fun beginMaintenanceLocked(operation: String): CompletableDeferred<Unit> {
+        maintenanceInProgress = operation
+        maintenanceSignal = CompletableDeferred()
+        return prepareDrainLocked()
+    }
+
+    private suspend fun <T> maintain(drained: CompletableDeferred<Unit>, block: suspend () -> T): T {
         // The wait is inside the try: a caller cancelled while stages drain already owns the gate, and
         // leaving without releasing it would refuse every mutation until the process restarts.
         try {

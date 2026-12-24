@@ -145,6 +145,40 @@ class MutationCoordinatorTest {
     }
 
     @Test
+    fun `maintenance asked for by a job waits for the maintenance before it and then runs alone`() = runBlocking {
+        val coordinator = MutationCoordinator()
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val first = async {
+            coordinator.withExclusiveMaintenance("delete-collection") {
+                started.complete(Unit)
+                release.await()
+                order += "first"
+            }
+        }
+        withTimeout(TIMEOUT_MILLIS) { started.await() }
+        val waiting = (1..2).map { number ->
+            async {
+                coordinator.awaitExclusiveMaintenance("reindex $number") {
+                    order += "in"
+                    kotlinx.coroutines.yield()
+                    order += "out"
+                }
+            }
+        }
+        val cancelled = async { coordinator.awaitExclusiveMaintenance("cancelled") { order += "never" } }
+        kotlinx.coroutines.yield()
+        cancelled.cancel()
+        release.complete(Unit)
+
+        withTimeout(TIMEOUT_MILLIS) { first.await(); waiting.forEach { it.await() } }
+
+        assertEquals(listOf("first", "in", "out", "in", "out"), order.toList())
+        assertNull(coordinator.maintenanceInProgress)
+    }
+
+    @Test
     fun `a job stage waits for maintenance and then runs`() = runBlocking {
         val coordinator = MutationCoordinator()
         val order = mutableListOf<String>()
