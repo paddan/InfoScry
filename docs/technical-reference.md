@@ -40,7 +40,7 @@ archive. `INFOSCRY_LIBRARY_DIR` may move the library elsewhere but may not name 
 | `models/` | Installed embedding model and tokenizer |
 | `logs/` | Structured application logs |
 | `tmp/` | Temporary work and GPU profiling artifacts |
-| `uploads/` | Uploaded files waiting for import, removed after seven days |
+| `uploads/` | Uploaded files waiting for import, removed after seven days unless an import still reads them |
 
 Authoritative state lives in PostgreSQL, not in the data directory. The process
 reads its connection from `INFOSCRY_DATABASE_URL`, `INFOSCRY_DATABASE_USER` and
@@ -81,7 +81,9 @@ process releases the claim with its connection.
 Import deduplicates by collection and SHA-256. External originals are never
 modified or deleted. Content-unit IDs remain stable; extraction results and
 checkpoints are committed per unit with durable artifact references. Restarting
-resumes committed work, including OCR. Re-embedding does not invalidate
+resumes committed work, including OCR. When two jobs reach the same document at
+once, one reads it and the other waits, then takes that reading as its own
+result. Re-embedding does not invalidate
 extraction checkpoints.
 
 The server owns every job. The CLI is an HTTP client of it (`INFOSCRY_URL`,
@@ -143,7 +145,8 @@ Design: [image foundation](specs/2026-11-07-image-foundation-design.md), with it
 ## Mutation, deletion and recovery
 
 Services share mutation admission and exclusive maintenance. Reindexing pauses
-mutations while existing searches continue.
+mutations while existing searches continue. An import start reads and hashes its
+files before it takes a permit, so a large folder does not hold up other work.
 
 ## Search storage
 
@@ -161,8 +164,9 @@ operations:
   the parsed tree to `paradedb.boolean`/`term`/`phrase`/`regex`/`fuzzy_term`/
   `boost`/`const_score`. The BM25 index tokenizes with
   `pdb.unicode_words('ascii_folding=true')`, which yields the same tokens, so a
-  parsed term is an index term. User text never reaches `pdb.parse`. Prefixes,
-  wildcards and regular expressions score as constants, as in Lucene. Collection
+  parsed term is an index term. User text never reaches `pdb.parse`. Prefixes
+  and wildcards score as constants, as in Lucene. A `:` or `/` in a query is plain
+  text, never a field name or a regular expression. Collection
   and document IDs are literal fields of the BM25 index, so their filters run
   inside it.
 - **Vectors.** One HNSW index (`halfvec_ip_ops`) per model dimension on
@@ -176,7 +180,9 @@ operations:
 - **Reindex.** Under exclusive maintenance each document whose rows do not agree
   with its chunks (or every document, after a model change) is re-chunked if
   needed, embedded and replaced in its own transaction, so an interrupted rebuild
-  leaves every document whole and the next run continues.
+  leaves every document whole and the next run continues. Asking for a rebuild
+  of the same scope while one is queued or running returns that job; rebuilds of
+  different scopes wait for each other.
 
 A publication (import, rescan, restore, corrections) is one transaction: recheck
 that the document and collection are live and the base is still published,
@@ -186,7 +192,8 @@ queue) runs after the commit; `cleaned_at` records that it ran, and startup runs
 it again for a publication whose process died before it.
 
 Collection and document deletion use persisted operations and recovery phases.
-An admitted deletion continues even if its initiating request is lost. The UI
+An admitted deletion continues even if its initiating request is lost, and
+asking again for one that stopped on an error takes it up where it stopped. The UI
 reads durable operation status after reload or restart. Deletion removes managed
 content and search entries and cancels affected work at a processing boundary.
 
@@ -519,7 +526,9 @@ characters and hashed with Argon2id (19 MiB, two passes, one lane; the
 parameters are stored in the hash). Sessions end after 12 idle hours or 14
 days. Failed sign-ins are limited to 10 per username and 50 per client address
 in 15 minutes (429 with `Retry-After`); the answer never says whether the
-username exists. Users are never deleted; deactivation ends their sessions and
+username exists. The client address is the connection's, or, when that is one of
+`INFOSCRY_TRUSTED_PROXIES`, the last address in `X-Forwarded-For` that is not.
+Users are never deleted; deactivation ends their sessions and
 revokes their tokens, and the last active administrator cannot be deactivated
 or demoted. Personal access tokens are created and revoked only from a browser
 session.
@@ -571,7 +580,8 @@ subfolders** have chosen its files. An upload is one file per request as the raw
 (`POST /api/collections/{id}/uploads`, file name in `X-InfoScry-Filename`),
 streamed and hashed; bytes that are already a document of the collection answer
 with that document and are not kept. Preview and start take upload ids in
-`uploads`. Upload areas older than seven days are removed at start.
+`uploads`. Upload areas older than seven days are removed at start and every six
+hours, except those a queued or running import still reads.
 
 Instead of `uploads`, preview and start may name one server folder:
 `"serverFolder": {"root": "0", "path": "Letters/1950"}` with `"recursive"`, and
@@ -581,7 +591,8 @@ that is missing at start is left out). `GET /api/collections/{id}/server-folders
 lists a folder's visible subfolders and counts its visible files, for editors.
 Every folder is resolved to its real path and must lie inside its root, so `..`
 and links out of it answer 404 `SERVER_FOLDER_NOT_FOUND`; the preview names
-files as `<root name>/<path>`, never by server path. Preview and start check
+files as `<root name>/<path>`, never by server path. A subfolder the server may
+not read is left out and named in the preview's `unreadableFolders`. Preview and start check
 every source file again against the collection's upload area or a root
 ([ServerFolders](../src/main/kotlin/infoscry/jobs/ServerFolders.kt)).
 
@@ -703,7 +714,8 @@ using this schema; no automatic migration or user-data reset is included.
 Time includes request preparation, provider work, synthesis and citation
 correction, but excludes the optional conversation title. Synthesis reserves
 `min(120 seconds, 20% of the total budget)`. Reaching a research limit leads to
-a tool-free final answer from the evidence available to the model.
+a tool-free final answer from the evidence available to the model. An answer
+whose citation correction fails or does not fit is kept as first written.
 
 The 120-second provider-inactivity cap resets on every provider event. An active
 stream may outlive one interval, but the fixed total deadline still bounds the

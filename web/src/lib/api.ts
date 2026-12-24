@@ -1295,6 +1295,8 @@ export type ImportPreview = {
   estimatedCostUsd: number | null;
   costBasis: string | null;
   previewHash: string;
+  /** Folders below the chosen one that the server could not read; nothing in them is imported. */
+  unreadableFolders?: string[];
 };
 export type ImportStarted = { accepted?: boolean; job: JobApiView };
 

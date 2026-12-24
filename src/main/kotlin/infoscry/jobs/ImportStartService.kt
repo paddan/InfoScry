@@ -15,6 +15,7 @@ import infoscry.ocr.OcrSettingsSnapshot
 import infoscry.ocr.ReadingMethod
 import infoscry.ocr.ReadingMethodCatalog
 import infoscry.storage.JobStore
+import infoscry.storage.MaintenanceInProgressException
 import infoscry.storage.StartRequestStore
 import infoscry.storage.MutationCoordinator
 import java.security.MessageDigest
@@ -60,23 +61,30 @@ class ImportStartService internal constructor(
         val bodyHash = bodyHash(request, extensions)
         existingUnlessRestartable(request, bodyHash)?.let { return it }
         try {
+            // Reading every file can take minutes, so it happens before the permit is taken: maintenance waits
+            // for every permit, and every other change waits for maintenance. A start that would be refused
+            // anyway is refused before that work.
+            mutations.maintenanceInProgress?.let { throw MaintenanceInProgressException(it) }
+            collectionService.requireMutationsAllowed()
+            val previewRequest = ImportPreviewRequest(
+                collection = collectionService.requireActiveByNameOrId(request.collectionId.value).id,
+                paths = request.paths,
+                recursive = request.recursive,
+                include = request.include,
+                exclude = request.exclude,
+                method = request.method,
+            )
+            val preview = previews.preview(previewRequest)
+            if (preview.previewHash != request.previewHash) throw StaleImportPreviewException()
+            val confirmed = previews.confirmedSourceSet(previewRequest)
+            if (confirmed.previewHash != request.previewHash) throw StaleImportPreviewException()
             return mutations.withMutation {
                 collectionService.requireMutationsAllowed()
                 existingUnlessRestartable(request, bodyHash)?.let { return@withMutation it }
                 val collection = collectionService.requireActiveByNameOrId(request.collectionId.value)
-                val previewRequest = ImportPreviewRequest(
-                    collection = collection.id,
-                    paths = request.paths,
-                    recursive = request.recursive,
-                    include = request.include,
-                    exclude = request.exclude,
-                    method = request.method,
-                )
                 val availability = catalog.require(collection.id, request.method)
-                val preview = previews.preview(previewRequest)
-                if (preview.previewHash != request.previewHash) throw StaleImportPreviewException()
-                val confirmed = previews.confirmedSourceSet(previewRequest)
-                if (confirmed.previewHash != request.previewHash) throw StaleImportPreviewException()
+                // Whatever changed while the files were read: the import is of what was confirmed, or not at all.
+                if (!previews.isStillConfirmed(previewRequest, confirmed)) throw StaleImportPreviewException()
                 val baseSnapshot = ocr.snapshotFor(
                     settings = CollectionOcrSettings(collection.ocrLanguages, request.method),
                     extractorVersion = infoscry.extract.EXTRACTOR_SCHEMA_VERSION,

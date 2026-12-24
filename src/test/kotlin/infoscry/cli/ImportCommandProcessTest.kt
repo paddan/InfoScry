@@ -5,6 +5,7 @@ import infoscry.server.ApiJson
 import infoscry.server.JobsResponse
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -19,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assumptions.assumeFalse
 
 /**
  * `infoscry import` as a real process asking a running server.
@@ -197,6 +199,27 @@ class ImportCommandProcessTest {
         // top.txt is already in the collection from the first run, so it is a duplicate the second time.
         assertEquals(listOf("deep.txt"), recursiveReport.items.map { it.sourceName!! }.sorted())
         assertEquals(1, recursiveReport.duplicates)
+    }
+
+    @Test
+    fun `--recursive leaves out a folder it cannot read, says so and imports the rest`() {
+        val inbox = Files.createDirectories(directory.resolve("inbox"))
+        Files.writeString(inbox.resolve("top.txt"), "Top.\n")
+        Files.writeString(Files.createDirectories(inbox.resolve("nested")).resolve("deep.txt"), "Deep.\n")
+        val locked = Files.createDirectory(inbox.resolve("locked"))
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"))
+        try {
+            assumeFalse(Files.isReadable(locked), "this user reads every folder")
+
+            val result = cli.run("import", "--collection", "Default", "--json", "--wait", "--recursive", inbox.toString())
+
+            assertEquals(0, result.exitCode, result.stderr)
+            val report = ApiJson.decodeFromString<ImportResult>(result.stdout.lines().last { it.isNotBlank() })
+            assertEquals(listOf("deep.txt", "top.txt"), report.items.map { it.sourceName!! }.sorted())
+            assertTrue(result.stderr.contains("$locked could not be read"), result.stderr)
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"))
+        }
     }
 
     @Test

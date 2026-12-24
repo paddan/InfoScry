@@ -312,6 +312,7 @@
       <section class="summary" aria-label="Reading summary">
         {#if 'files' in preview}
           <ul>{#each preview.files as file (file.path)}<li>{file.path}: {file.pages == null ? file.reason ?? 'page count unknown' : typeof file.documentPages === 'number' && file.documentPages > file.pages ? `${file.pages} of ${file.documentPages} pages will be read` : `${file.pages} pages`}</li>{/each}</ul>
+          {#if preview.unreadableFolders?.length}<p>Not imported, because the server could not read the {preview.unreadableFolders.length === 1 ? 'folder' : 'folders'}: {preview.unreadableFolders.join(', ')}</p>{/if}
         {/if}
         {#if keepsText}
           <p>No page is read. The text stays as it is; images are added.</p>

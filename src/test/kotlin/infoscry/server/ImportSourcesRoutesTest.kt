@@ -26,6 +26,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -173,5 +174,47 @@ class ImportSourcesRoutesTest {
 
         assertEquals(1, harness.context.uploadAreas.sweepUploads())
         assertFalse(Files.exists(area))
+    }
+
+    @Test
+    fun `an old upload that a queued or running import still reads is kept until the import has ended`() {
+        val context = harness.context
+        val area = oldUpload("waiting.txt")
+        val payload = infoscry.jobs.ImportJobPayload.of(
+            collectionId = CollectionId(collectionId),
+            sources = listOf(area.resolve("waiting.txt").toString()),
+            settings = infoscry.extract.ExtractionSettings(ocrLanguages = "eng"),
+        )
+        // Enqueued under maintenance, so the harness's worker leaves it unfinished while the sweep runs.
+        runBlocking {
+            context.mutations.withExclusiveMaintenance("test") {
+                val job = context.jobs.enqueue(infoscry.domain.JobType.IMPORT, CollectionId(collectionId), payload.encode(), total = 0)
+
+                assertEquals(0, context.uploadAreas.sweepUploads())
+                assertTrue(Files.exists(area.resolve("waiting.txt")))
+
+                context.cancelJob(job.id)
+                withTimeout(10_000) {
+                    while (context.jobs.get(job.id)!!.state != infoscry.domain.JobState.CANCELLED) delay(10)
+                }
+                assertEquals(1, context.uploadAreas.sweepUploads())
+            }
+        }
+    }
+
+    @Test
+    fun `uploads grow old while the server runs, so they are swept again and again`() = runBlocking {
+        harness.context.startUploadSweeps(java.time.Duration.ofMillis(20))
+        repeat(2) { round ->
+            val area = oldUpload("round-$round.txt")
+            withTimeout(10_000) { while (Files.exists(area)) delay(10) }
+        }
+    }
+
+    private fun oldUpload(name: String): Path {
+        val area = Files.createDirectories(harness.context.uploadAreas.uploadArea(CollectionId(collectionId)).resolve(UUID.randomUUID().toString()))
+        Files.writeString(area.resolve(name), "Old.\n")
+        Files.setLastModifiedTime(area, java.nio.file.attribute.FileTime.from(java.time.Instant.now().minus(java.time.Duration.ofDays(8))))
+        return area
     }
 }

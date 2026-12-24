@@ -3,8 +3,10 @@ package infoscry.jobs
 import infoscry.extract.ExtractorRegistry
 import infoscry.extract.MediaTypeDetector
 import infoscry.extract.UnsupportedMediaTypeException
+import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
@@ -58,51 +60,14 @@ internal class ImportSelection(
     /** A regular file the walk found, with the path below the walked folder that ignore patterns are matched against. */
     class Found(val path: Path, val relativePath: String)
 
-    /**
-     * The regular files under [root], sorted by path string for a stable import order, without the ones an ignore
-     * pattern removes.
-     *
-     * This is the folder walk's half of the ignore decision, so the same [ignore] list that [admits] applies to a file
-     * also stops the walk itself: an ignored directory (`.git/`, `node_modules/`) is skipped as a subtree and nothing
-     * inside it is listed or looked at. [entered] is told each directory the walk descends into (below [root]), which
-     * is how a test observes that.
-     *
-     * With [recursive] the walk descends the whole tree; without it the maximum depth is [root]'s own level. Symbolic
-     * links are never followed: a link is read as a link, so it is not a regular file here.
-     */
+    /** The folder walk of an import: [walkImportFolder], which the same [ignore] list that [admits] applies steers. */
     fun walk(
         root: Path,
         recursive: Boolean,
         ignore: IgnorePatterns,
         entered: (String) -> Unit = {},
-    ): List<Found> {
-        val found = mutableListOf<Found>()
-        Files.walkFileTree(
-            root,
-            setOf(),
-            if (recursive) Int.MAX_VALUE else 1,
-            object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(directory: Path, attributes: BasicFileAttributes): FileVisitResult {
-                    if (directory == root) return FileVisitResult.CONTINUE
-                    val relative = relativeTo(root, directory)
-                    if (ignore.ignores(relative, isDirectory = true)) return FileVisitResult.SKIP_SUBTREE
-                    entered(relative)
-                    return FileVisitResult.CONTINUE
-                }
-
-                override fun visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult {
-                    if (attributes.isRegularFile) {
-                        val relative = relativeTo(root, file)
-                        if (!ignore.ignores(relative, isDirectory = false)) found.add(Found(file, relative))
-                    }
-                    return FileVisitResult.CONTINUE
-                }
-            },
-        )
-        return found.sortedBy { it.path.toString() }
-    }
-
-    private fun relativeTo(root: Path, path: Path): String = root.relativize(path).joinToString("/")
+        unreadable: (Path) -> Unit = {},
+    ): List<Found> = walkImportFolder(root, recursive, ignore, entered, unreadable)
 
     /** Whether the content of the regular file at [file] has an extractor. Files that cannot be inspected are admitted. */
     private fun admitsContent(file: Path): Boolean {
@@ -120,3 +85,70 @@ internal class ImportSelection(
         }
     }
 }
+
+/**
+ * The regular files under [root], sorted by path string for a stable import order, without the ones an ignore
+ * pattern removes.
+ *
+ * This is the folder walk's half of the ignore decision, so the same [ignore] list that [ImportSelection.admits] applies to a
+ * file also stops the walk itself: an ignored directory (`.git/`, `node_modules/`) is skipped as a subtree and nothing
+ * inside it is listed or looked at. [entered] is told each directory the walk descends into (below [root]), which
+ * is how a test observes that.
+ *
+ * With [recursive] the walk descends the whole tree; without it the maximum depth is [root]'s own level. Symbolic
+ * links are never followed: a link is read as a link, so it is not a regular file here.
+ *
+ * A directory below [root] that cannot be read (`lost+found/`, `.Trashes/`, somebody else's folder) is left out
+ * and told to [unreadable]; the rest of the tree is still found. A [root] that cannot be read is an error, because
+ * an empty answer would say there was nothing to import.
+ */
+internal fun walkImportFolder(
+    root: Path,
+    recursive: Boolean,
+    ignore: IgnorePatterns,
+    entered: (String) -> Unit = {},
+    unreadable: (Path) -> Unit = {},
+): List<ImportSelection.Found> {
+    val found = mutableListOf<ImportSelection.Found>()
+    Files.walkFileTree(
+        root,
+        setOf(),
+        if (recursive) Int.MAX_VALUE else 1,
+        object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(directory: Path, attributes: BasicFileAttributes): FileVisitResult {
+                if (directory == root) return FileVisitResult.CONTINUE
+                val relative = relativeTo(root, directory)
+                if (ignore.ignores(relative, isDirectory = true)) return FileVisitResult.SKIP_SUBTREE
+                entered(relative)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFile(file: Path, attributes: BasicFileAttributes): FileVisitResult {
+                if (attributes.isRegularFile) {
+                    val relative = relativeTo(root, file)
+                    if (!ignore.ignores(relative, isDirectory = false)) found.add(ImportSelection.Found(file, relative))
+                }
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun visitFileFailed(file: Path, failure: IOException): FileVisitResult {
+                if (file == root) throw failure
+                val gone = failure is NoSuchFileException
+                if (!gone && !ignore.ignores(relativeTo(root, file), isDirectory = true)) unreadable(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(directory: Path, failure: IOException?): FileVisitResult {
+                // The listing broke off part way: what was listed is kept, and the directory is reported.
+                if (failure != null) {
+                    if (directory == root) throw failure
+                    unreadable(directory)
+                }
+                return FileVisitResult.CONTINUE
+            }
+        },
+    )
+    return found.sortedBy { it.path.toString() }
+}
+
+private fun relativeTo(root: Path, path: Path): String = root.relativize(path).joinToString("/")

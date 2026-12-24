@@ -25,7 +25,7 @@ Start the API and web UI in the foreground (Ctrl-C stops it). `--serve`
 is accepted as a top-level alias for `serve`. It listens on `INFOSCRY_BIND`
 (`host:port`, default `127.0.0.1:8080`); set `INFOSCRY_PUBLIC_ORIGIN` (for
 example `https://archive.example.org`) when browsers reach it through a reverse
-proxy. Sessions last `INFOSCRY_SESSION_IDLE_HOURS` idle (default 12) and
+proxy, and `INFOSCRY_TRUSTED_PROXIES` to the proxy's IP address. Sessions last `INFOSCRY_SESSION_IDLE_HOURS` idle (default 12) and
 `INFOSCRY_SESSION_MAX_DAYS` in all (default 14).
 
 ```bash

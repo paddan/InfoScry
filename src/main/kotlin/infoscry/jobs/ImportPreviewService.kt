@@ -12,6 +12,7 @@ import infoscry.ocr.ReadingMethodCatalog
 import infoscry.storage.CollectionStore
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.HexFormat
 import kotlinx.serialization.Serializable
@@ -46,9 +47,16 @@ data class ImportPreview(
     val estimatedCostUsd: Double?,
     val costBasis: String?,
     val previewHash: String,
+    /** Folders below a selected one that the server could not read; nothing in them is imported. */
+    val unreadableFolders: List<String> = emptyList(),
 )
 
-internal data class ConfirmedImportSourceSet(val previewHash: String, val sources: List<ConfirmedImportSource>)
+internal data class ConfirmedImportSourceSet(
+    val previewHash: String,
+    val sources: List<ConfirmedImportSource>,
+    /** When each source, in the same order, was last modified before its bytes were hashed. */
+    val modified: List<FileTime>,
+)
 
 /** Computes the exact file set and page estimate a confirmed import start is bound to. */
 class ImportPreviewService internal constructor(
@@ -57,7 +65,8 @@ class ImportPreviewService internal constructor(
     private val profiles: OcrProfileService,
     private val pageCounter: PageCounter,
     private val selection: ImportSelection,
-    private val enumerate: (List<String>, Boolean, IgnorePatterns) -> List<ImportSource>,
+    /** The files of the named sources; the last argument is told each folder that could not be read. */
+    private val enumerate: (List<String>, Boolean, IgnorePatterns, (Path) -> Unit) -> List<ImportSource>,
     private val ignorePatterns: (CollectionId) -> IgnorePatterns,
     /** Refuses paths outside the import roots and the collection's upload area; the default allows every path. */
     private val allowPaths: (CollectionId, List<String>) -> Unit = { _, _ -> },
@@ -65,7 +74,8 @@ class ImportPreviewService internal constructor(
     fun preview(request: ImportPreviewRequest): ImportPreview {
         val collection = requireCollection(request.collection)
         val method = catalog.require(request.collection, request.method)
-        val selected = selectedFiles(request, ignorePatterns(request.collection))
+        val unreadable = sortedSetOf<String>()
+        val selected = selectedFiles(request, ignorePatterns(request.collection)) { unreadable += it.toString() }
         val filePreviews = selected.map { source ->
             // No OCR reads no page: every file's pages keep their own text, so none is counted as read.
             val readablePages = if (request.method == ReadingMethod.None) {
@@ -101,6 +111,7 @@ class ImportPreviewService internal constructor(
             estimatedCostUsd = estimate.first?.amountUsd,
             costBasis = estimate.first?.basis ?: estimate.second,
             previewHash = hashOfSelected(collection.ocrLanguages, request.method, selected),
+            unreadableFolders = unreadable.toList(),
         )
     }
 
@@ -116,20 +127,39 @@ class ImportPreviewService internal constructor(
     internal fun confirmedSourceSet(request: ImportPreviewRequest): ConfirmedImportSourceSet {
         val collection = requireCollection(request.collection)
         catalog.require(request.collection, request.method)
-        val sources = selectedFiles(request, ignorePatterns(request.collection)).map { file ->
-            confirmedSourceOf(file.path)
-        }
+        val files = selectedFiles(request, ignorePatterns(request.collection))
+        val modified = files.map { Files.getLastModifiedTime(it.path) }
+        val sources = files.map { file -> confirmedSourceOf(file.path) }
         return ConfirmedImportSourceSet(
             previewHash = hashOfConfirmed(collection.ocrLanguages, request.method, sources),
             sources = sources,
+            modified = modified,
         )
     }
 
-    private fun selectedFiles(request: ImportPreviewRequest, ignore: IgnorePatterns): List<ImportSource> {
+    /**
+     * Whether [confirmed] is still what a start of [request] would import: the same method and language, and files
+     * whose size and modification time have not moved since they were hashed. It reads no file's content, so it is
+     * quick enough to run while the import is admitted.
+     */
+    internal fun isStillConfirmed(request: ImportPreviewRequest, confirmed: ConfirmedImportSourceSet): Boolean {
+        val language = requireCollection(request.collection).ocrLanguages
+        return hashOfConfirmed(language, request.method, confirmed.sources) == confirmed.previewHash &&
+            confirmed.sources.zip(confirmed.modified).all { (source, modified) ->
+                val path = Path.of(source.path)
+                runCatching { Files.size(path) == source.sizeBytes && Files.getLastModifiedTime(path) == modified }.getOrDefault(false)
+            }
+    }
+
+    private fun selectedFiles(
+        request: ImportPreviewRequest,
+        ignore: IgnorePatterns,
+        unreadable: (Path) -> Unit = {},
+    ): List<ImportSource> {
         require(request.paths.isNotEmpty()) { "an import preview needs at least one file or directory" }
         allowPaths(request.collection, request.paths)
         val extensions = ExtensionFilter.of(request.include, request.exclude)
-        return enumerate(request.paths, request.recursive, ignore)
+        return enumerate(request.paths, request.recursive, ignore, unreadable)
             .filter { source -> selection.admits(source.path, source.relativePath, source.exists, ignore, extensions) }
             // By file name first: an upload's path starts with its random id, so path order alone would shuffle
             // a chosen folder. The full path breaks ties, so the order stays the same for the same files.

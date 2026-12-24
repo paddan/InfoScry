@@ -72,6 +72,7 @@ class ServeCommand(
             // Attaching first makes that an ordering invariant rather than a comment about one.
             val embedder = importEmbedder(opened)
             ImportJobHandler.attachTo(opened, pipeline(opened), documentEmbedder = embedder)
+            opened.startUploadSweeps()
             // Search and imports share this embedder, so building its accelerator session now spares the
             // first semantic search the model load. A test's fake embedder is not warmable and is left alone.
             startEmbedderWarmUp { embedder() as? WarmableEmbedder }

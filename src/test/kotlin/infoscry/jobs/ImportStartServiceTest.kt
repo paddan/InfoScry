@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 
 class ImportStartServiceTest {
 
@@ -74,8 +76,8 @@ class ImportStartServiceTest {
                     override fun pageCount(path: Path): Int? = null
                 },
                 selection = selection,
-                enumerate = { paths, recursive, ignore ->
-                    enumerateImportSources(paths, recursive, ignore, selection)
+                enumerate = { paths, recursive, ignore, unreadable ->
+                    enumerateImportSources(paths, recursive, ignore, selection, unreadable)
                 },
                 ignorePatterns = { context.collectionService.ignorePatterns(it) },
             )
@@ -202,13 +204,79 @@ class ImportStartServiceTest {
         data.toFile().deleteRecursively()
     }
 
-    private fun services(context: AppContext): Pair<ImportPreviewService, ImportStartService> {
+    @Test
+    fun `checking the files of an import does not hold up maintenance`() = runBlocking<Unit> {
+        withSource { context, source ->
+            val collection = context.collections.create("Large folder")
+            var starting = false
+            var maintained = false
+            val (previews, service) = services(context, onPageCount = {
+                // Runs while the start is still checking the files, the way a rebuild asked for meanwhile would.
+                if (starting && !maintained) {
+                    runBlocking {
+                        withTimeout(5_000) { context.mutations.withExclusiveMaintenance("rebuild") { maintained = true } }
+                    }
+                }
+            })
+            val preview = previews.preview(ImportPreviewRequest(collection.id, listOf(source.toString()), method = ReadingMethod.Tesseract))
+
+            starting = true
+            val job = service.start(
+                ImportStartRequest(collection.id, listOf(source.toString()), method = ReadingMethod.Tesseract, previewHash = preview.previewHash, requestId = "large"),
+            )
+
+            assertTrue(maintained, "maintenance must not wait for the files to be read")
+            assertEquals(JobState.QUEUED, context.jobs.get(job.id)?.state)
+        }
+    }
+
+    @Test
+    fun `a file that changes after it was checked makes the start stale`() = runBlocking<Unit> {
+        withSource { context, source ->
+            val collection = context.collections.create("Changing file")
+            var starting = false
+            var enumerations = 0
+            val (previews, service) = services(
+                context,
+                onEnumerate = { if (starting) enumerations++ },
+                // The first question about methods after both walks of the files is the admission itself.
+                onAvailability = { if (enumerations == 2) Files.writeString(source, "something else entirely") },
+            )
+            val preview = previews.preview(ImportPreviewRequest(collection.id, listOf(source.toString()), method = ReadingMethod.Tesseract))
+
+            starting = true
+            assertFailsWith<StaleImportPreviewException> {
+                service.start(
+                    ImportStartRequest(collection.id, listOf(source.toString()), method = ReadingMethod.Tesseract, previewHash = preview.previewHash, requestId = "changing"),
+                )
+            }
+            assertEquals(2, enumerations)
+            assertEquals(emptyList(), context.jobs.listActive(10))
+        }
+    }
+
+    private suspend fun withSource(block: suspend (AppContext, Path) -> Unit) {
+        val data = Files.createTempDirectory("infoscry-import-check")
+        try {
+            val source = data.resolve("source.txt").also { Files.writeString(it, "import this") }
+            AppContext.open(data.resolve("archive")).use { context -> block(context, source) }
+        } finally {
+            data.toFile().deleteRecursively()
+        }
+    }
+
+    private fun services(
+        context: AppContext,
+        onPageCount: () -> Unit = {},
+        onEnumerate: () -> Unit = {},
+        onAvailability: () -> Unit = {},
+    ): Pair<ImportPreviewService, ImportStartService> {
         val selection = ImportSelection(
             MediaTypeDetector(),
             ExtractorRegistry(listOf(PlainTextExtractor())),
         )
         val catalog = object : ReadingMethodCatalog {
-            override fun availability(collectionId: infoscry.domain.CollectionId) = listOf(
+            override fun availability(collectionId: infoscry.domain.CollectionId) = onAvailability().let { listOf(
                 MethodAvailability(
                     method = ReadingMethod.Tesseract,
                     label = "Tesseract",
@@ -217,7 +285,7 @@ class ImportStartServiceTest {
                     unavailableReason = null,
                     external = false,
                 ),
-            )
+            ) }
         }
         val ocr = OcrProfileService(profiles = context.ocrProfiles, engineFor = { _, _, _ -> null })
         val previews = ImportPreviewService(
@@ -225,10 +293,16 @@ class ImportStartServiceTest {
             catalog = catalog,
             profiles = ocr,
             pageCounter = object : PageCounter {
-                override fun pageCount(path: Path): Int? = 1
+                override fun pageCount(path: Path): Int? {
+                    onPageCount()
+                    return 1
+                }
             },
             selection = selection,
-            enumerate = { paths, recursive, ignore -> enumerateImportSources(paths, recursive, ignore, selection) },
+            enumerate = { paths, recursive, ignore, unreadable ->
+                onEnumerate()
+                enumerateImportSources(paths, recursive, ignore, selection, unreadable)
+            },
             ignorePatterns = { context.collectionService.ignorePatterns(it) },
         )
         val start = ImportStartService(

@@ -404,14 +404,16 @@ fun Application.configureRoutes(
                     )
                     // An uploaded file is named as the person knows it, not by where the server keeps it.
                     val uploadArea = context.uploadAreas.uploadArea(collection.id).toString()
+                    fun displayed(path: String): String = when {
+                        path.startsWith(uploadArea) -> java.nio.file.Path.of(path).fileName.toString()
+                        else -> context.serverFolders.displayPath(java.nio.file.Path.of(path)) ?: path
+                    }
                     call.respondJson(
                         HttpStatusCode.OK,
-                        preview.copy(files = preview.files.map { file ->
-                            when {
-                                file.path.startsWith(uploadArea) -> file.copy(path = java.nio.file.Path.of(file.path).fileName.toString())
-                                else -> context.serverFolders.displayPath(java.nio.file.Path.of(file.path))?.let { file.copy(path = it) } ?: file
-                            }
-                        }),
+                        preview.copy(
+                            files = preview.files.map { file -> file.copy(path = displayed(file.path)) },
+                            unreadableFolders = preview.unreadableFolders.map(::displayed),
+                        ),
                     )
                 }
             }

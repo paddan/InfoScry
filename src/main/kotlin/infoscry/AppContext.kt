@@ -29,6 +29,7 @@ import infoscry.jobs.rescanEngineFactory
 import infoscry.domain.Collection
 import infoscry.domain.Job
 import infoscry.domain.JobId
+import infoscry.domain.JobType
 import infoscry.chunk.Chunker
 import infoscry.embedding.DocumentEmbedder
 import infoscry.embedding.E5Embedder
@@ -73,6 +74,13 @@ import infoscry.storage.SchemaMigrator
 import infoscry.storage.StartRequestStore
 import java.nio.file.Path
 import infoscry.extract.DefaultPageCounter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -222,8 +230,8 @@ class AppContext private constructor(
             profiles = ocr,
             pageCounter = DefaultPageCounter(),
             selection = selection,
-            enumerate = { sources, recursive, ignore ->
-                enumerateImportSources(sources, recursive, ignore, selection)
+            enumerate = { sources, recursive, ignore, unreadable ->
+                enumerateImportSources(sources, recursive, ignore, selection, unreadable)
             },
             ignorePatterns = { collectionId -> collectionService.ignorePatterns(collectionId) },
             // An upload of this collection, or a file in a server folder the administrator made available.
@@ -238,7 +246,33 @@ class AppContext private constructor(
     val serverFolders: infoscry.jobs.ServerFolders by lazy { infoscry.jobs.ServerFolders.configured() }
 
     /** Where imports read from: each collection's upload area, holding the files people uploaded. */
-    val uploadAreas: infoscry.jobs.UploadAreas by lazy { infoscry.jobs.UploadAreas(paths.uploadsDir) }
+    val uploadAreas: infoscry.jobs.UploadAreas by lazy { infoscry.jobs.UploadAreas(
+            paths.uploadsDir,
+            pathsInUse = {
+                jobs.listActive(Int.MAX_VALUE).filter { it.type == JobType.IMPORT }.flatMap { job ->
+                    val payload = infoscry.jobs.ImportJobPayload.decode(job.payload)
+                    payload.sources + payload.confirmedSources.orEmpty().map { it.path }
+                }
+            },
+        )
+    }
+
+    private val uploadSweeps = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Sweeps old uploads every [interval] until this context closes; opening it has already swept once. */
+    fun startUploadSweeps(interval: java.time.Duration = infoscry.jobs.UploadAreas.SWEEP_INTERVAL) {
+        uploadSweeps.launch {
+            while (true) {
+                delay(interval.toMillis())
+                try {
+                    uploadAreas.sweepUploads()
+                } catch (failure: Exception) {
+                    LOGGER.atWarn().addKeyValue("error_type", failure::class.simpleName)
+                        .log("old uploads could not be swept; the next sweep tries again")
+                }
+            }
+        }
+    }
 
     /** Shared method/hash/idempotency admission used by HTTP imports and the standalone CLI import. */
     val importStartService: ImportStartService by lazy {
@@ -648,6 +682,7 @@ class AppContext private constructor(
         private set
 
     override fun close() {
+        runBlocking { uploadSweeps.coroutineContext.job.cancelAndJoin() }
         // Deletions stop before the stores they write to are closed: one may be holding exclusive
         // maintenance and working through its phases, and its last written phase is what makes the next
         // startup able to finish it.

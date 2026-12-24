@@ -15,6 +15,8 @@ import infoscry.domain.Job
 import infoscry.domain.JobId
 import infoscry.domain.JobState
 import infoscry.jobs.ExtensionFilter
+import infoscry.jobs.IgnorePatterns
+import infoscry.jobs.walkImportFolder
 import infoscry.server.ApiJson
 import infoscry.storage.ImportItem
 import infoscry.storage.ImportItemOutcome
@@ -354,16 +356,18 @@ class ImportCommand : CliktCommand(name = "import") {
 
     /**
      * The local files [paths] name: a file itself, and a folder's files (its whole tree with --recursive). Hidden
-     * files and folders are left out, and links are not followed, as the server's own folder walk does.
+     * files and folders are left out, and links are not followed, as the server's own folder walk does. A folder
+     * below a named one that cannot be read is left out and reported.
      */
     private fun localFiles(paths: List<String>): List<Path> = paths.flatMap { raw ->
         val path = Path.of(raw)
         if (!Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return@flatMap listOf(path)
-        Files.walk(path, if (recursiveFlag) Int.MAX_VALUE else 1).use { stream ->
-            stream.filter { candidate ->
-                Files.isRegularFile(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
-                    path.relativize(candidate).none { it.toString().startsWith(".") }
-            }.sorted().toList()
+        try {
+            walkImportFolder(path, recursiveFlag, HIDDEN, unreadable = { folder ->
+                echo("$folder could not be read; nothing in it is imported.", err = true)
+            }).map { it.path }
+        } catch (unreadable: java.io.IOException) {
+            throw CliFailure("the folder $raw could not be read", unreadable)
         }
     }
 
@@ -377,6 +381,8 @@ class ImportCommand : CliktCommand(name = "import") {
         }
     }
 
-
-
+    private companion object {
+        /** Files and folders whose name starts with a dot. */
+        val HIDDEN: IgnorePatterns = IgnorePatterns.of(listOf(".*"))
+    }
 }

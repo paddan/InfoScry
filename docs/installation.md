@@ -315,7 +315,8 @@ The CLI sends each request to the running server (`INFOSCRY_URL`, default
 
 Imports come from the person's own computer, uploaded file by file, or from a
 folder on the server that `INFOSCRY_SERVER_FOLDERS` makes available. Uploaded files
-wait in `<data directory>/uploads` and are removed a week later; an upload may
+wait in `<data directory>/uploads` and are removed a week later, or when the
+import that reads them has ended if that is later; an upload may
 be at most `INFOSCRY_UPLOAD_MAX_BYTES` (default 4 GiB).
 
 ### Import folders on the server without uploading
@@ -373,6 +374,20 @@ export INFOSCRY_PUBLIC_ORIGIN=https://archive.example.org
 
 With an HTTPS origin the session cookie is `Secure`. Requests that name another
 host are refused.
+
+Failed sign-ins are limited per client address. Behind a proxy every request
+comes from the proxy's address, so name the proxy to have each client counted by
+its own:
+
+```bash
+export INFOSCRY_TRUSTED_PROXIES=127.0.0.1
+```
+
+The value is one or more IP addresses separated by `,`, as the server sees them:
+`127.0.0.1` for a proxy on the same machine. InfoScry then reads the client's
+address from `X-Forwarded-For`, so the proxy must add the address it was called
+from to that header (nginx: `proxy_set_header X-Forwarded-For
+$proxy_add_x_forwarded_for;`). Without the variable the header is ignored.
 
 ## Start the server at login
 

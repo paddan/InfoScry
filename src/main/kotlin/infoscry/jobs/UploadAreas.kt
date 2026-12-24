@@ -23,7 +23,11 @@ class ImportPathNotAllowedException : ApiFaultException(
  * A path is judged by its real path, with symbolic links resolved, so nothing outside the collection's upload
  * area can be named, also not through a link. Uploads are only read, never modified.
  */
-class UploadAreas(private val uploadsDir: Path) {
+class UploadAreas(
+    private val uploadsDir: Path,
+    /** The files that queued and running imports still read. */
+    private val pathsInUse: () -> List<String> = { emptyList() },
+) {
 
     /** The upload area of [collectionId]: what its uploads are stored under, and the only place its imports read. */
     fun uploadArea(collectionId: CollectionId): Path = uploadsDir.resolve(safeSegment(collectionId.value))
@@ -37,7 +41,10 @@ class UploadAreas(private val uploadsDir: Path) {
         }
     }
 
-    /** Removes upload areas older than [maxAge]; their imports have their managed copies by then. */
+    /**
+     * Removes upload areas older than [maxAge], except those a queued or running import still reads: an import
+     * can wait or run for longer than that. Its area goes in a later sweep, once the import has ended.
+     */
     fun sweepUploads(maxAge: Duration = UPLOAD_RETENTION, now: Instant = Instant.now()): Int {
         if (!Files.isDirectory(uploadsDir)) return 0
         var removed = 0
@@ -46,7 +53,7 @@ class UploadAreas(private val uploadsDir: Path) {
                 Files.list(collection).use { uploads ->
                     uploads.toList().forEach { upload ->
                         val modified = runCatching { Files.getLastModifiedTime(upload, LinkOption.NOFOLLOW_LINKS).toInstant() }.getOrNull()
-                        if (modified != null && modified.isBefore(now.minus(maxAge))) {
+                        if (modified != null && modified.isBefore(now.minus(maxAge)) && !isInUse(upload)) {
                             upload.toFile().deleteRecursively()
                             removed++
                         }
@@ -55,6 +62,11 @@ class UploadAreas(private val uploadsDir: Path) {
             }
         }
         return removed
+    }
+
+    private fun isInUse(upload: Path): Boolean {
+        val area = realPathOf(upload.toAbsolutePath().toString()) ?: return true
+        return pathsInUse().any { raw -> realPathOf(raw)?.startsWith(area) == true }
     }
 
     /** The real path of [raw], or for a path that does not exist, its parent's real path with its own name. */
@@ -67,6 +79,9 @@ class UploadAreas(private val uploadsDir: Path) {
 
     companion object {
         val UPLOAD_RETENTION: Duration = Duration.ofDays(7)
+
+        /** How often a running server looks for uploads that have grown old. */
+        val SWEEP_INTERVAL: Duration = Duration.ofHours(6)
 
         /** A collection id as one directory name: ids are UUIDs, and anything else is refused rather than mangled. */
         internal fun safeSegment(value: String): String {

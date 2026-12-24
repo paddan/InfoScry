@@ -785,6 +785,79 @@ class ImportJobHandlerTest {
     }
 
     @Test
+    fun `the same bytes in two imports at once are read once`() {
+        withHarness { harness ->
+            val first = harness.writeText("first.txt", "The same text\n")
+            val second = harness.writeText("copy/second.txt", "The same text\n")
+            val parked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val held = HeldUnits(parked, release)
+            val reads = java.util.concurrent.atomic.AtomicInteger()
+            val extractor = object : DocumentExtractor by held {
+                override fun extract(input: ExtractionInput): Flow<ExtractionEvent> {
+                    reads.incrementAndGet()
+                    return held.extract(input)
+                }
+            }
+
+            AppContext.open(harness.dataDir).use { context ->
+                val reading = harness.enqueueForTest(context, listOf(first))
+                harness.attach(context, harness.storedPipeline(context, extractor))
+                val waiting = runBlocking {
+                    withTimeout(PARK_TIMEOUT_MILLIS) {
+                        parked.await()
+                        harness.enqueueForTest(context, listOf(second)).also { job ->
+                            while (context.importItems.listForJob(job.id).singleOrNull()?.documentId == null) delay(10)
+                        }
+                    }
+                }
+                release.complete(Unit)
+
+                assertEquals(JobState.COMPLETE, harness.awaitJob(context, reading.id).state)
+                assertEquals(JobState.COMPLETE, harness.awaitJob(context, waiting.id).state)
+                assertEquals(1, reads.get(), "the second import waits for the reading instead of doing it again")
+                val read = context.importItems.listForJob(reading.id).single()
+                val duplicate = context.importItems.listForJob(waiting.id).single()
+                assertEquals(ImportItemOutcome.IMPORTED, read.outcome)
+                assertEquals(ImportItemOutcome.DUPLICATE, duplicate.outcome)
+                assertEquals(read.documentId, duplicate.documentId)
+            }
+        }
+    }
+
+    @Test
+    fun `an import whose shared document is removed while it waits reads its own file`() {
+        withHarness { harness ->
+            val first = harness.writeText("first.txt", "The same text\n")
+            val second = harness.writeText("copy/second.txt", "The same text\n")
+            val parked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+
+            AppContext.open(harness.dataDir).use { context ->
+                val reading = harness.enqueueForTest(context, listOf(first))
+                harness.attach(context, harness.storedPipeline(context, HeldUnits(parked, release)))
+                val waiting = runBlocking {
+                    withTimeout(PARK_TIMEOUT_MILLIS) {
+                        parked.await()
+                        harness.enqueueForTest(context, listOf(second)).also { job ->
+                            while (context.importItems.listForJob(job.id).singleOrNull()?.documentId == null) delay(10)
+                        }
+                    }
+                }
+                val removed = context.importItems.listForJob(reading.id).single().documentId!!
+                context.documents.delete(removed)
+                release.complete(Unit)
+
+                assertEquals(JobState.COMPLETE, harness.awaitJob(context, waiting.id).state)
+                val item = context.importItems.listForJob(waiting.id).single()
+                assertEquals(ImportItemOutcome.IMPORTED, item.outcome)
+                assertTrue(item.documentId != null && item.documentId != removed)
+                assertEquals(DocumentStatus.COMPLETE, context.documents.get(item.documentId!!)?.status)
+            }
+        }
+    }
+
+    @Test
     fun `a directory import reads only its top level unless recursion is asked for`() {
         withHarness { harness ->
             harness.writeText("top.txt", "top\n")

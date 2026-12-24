@@ -44,6 +44,12 @@ describe('StartReadingDialog', () => {
     vi.mocked(api.getEntityOntology).mockResolvedValue({ version: 1, types: [] });
   });
 
+  it('names the folders an import leaves out because they could not be read', async () => {
+    vi.mocked(api.previewImport).mockResolvedValue({ ...importPreview, unreadableFolders: ['Archive/locked'] });
+    render(StartReadingDialog, { collectionId: 'c', request: { kind: 'import', uploads: [], serverFolder: { root: '0', path: '' }, recursive: true, include: [], exclude: [] }, onstarted: vi.fn(), oncancel: vi.fn() });
+    expect(await screen.findByText('Not imported, because the server could not read the folder: Archive/locked')).toBeTruthy();
+  });
+
   it('names the collection types the import extracts', async () => {
     vi.mocked(api.listLlmProfiles).mockResolvedValue({ profiles: [{ id: 'p1', name: 'Local', enabled: true }], defaults: {} } as unknown as api.LlmProfiles);
     vi.mocked(api.getEntitySettings).mockResolvedValue({ defaultProfileId: 'p1', version: 1 });

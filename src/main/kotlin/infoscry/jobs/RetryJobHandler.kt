@@ -96,7 +96,9 @@ class RetryJobHandler internal constructor(
                     if (!finishedByPreviousRun) {
                         val snapshot = payload.documentSnapshots[document.id.value] ?: payload.ocr
                         val settings = snapshot?.let(payload.settings::forOcrSettings) ?: payload.settings
-                        retryOne(job, collection, settings, snapshot, document, stage)
+                        ingest.readingAlone(document.id) {
+                            retryOne(job, collection, settings, snapshot, document, stage)
+                        }
                     }
                 } catch (deleted: DocumentBeingDeletedException) {
                     // A deletion won this race. The document stays deleted: nothing here publishes it again,

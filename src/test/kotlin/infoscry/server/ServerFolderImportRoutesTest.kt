@@ -20,6 +20,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -32,6 +33,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.Assumptions.assumeFalse
 
 /** Importing a folder the server's administrator made available, without uploading it. */
 class ServerFolderImportRoutesTest {
@@ -132,6 +134,29 @@ class ServerFolderImportRoutesTest {
 
         val notRecursive = send("editor", HttpMethod.Post, "/api/imports/preview", """{"collection":"$collectionId","serverFolder":{"root":"0","path":"Letters"},"method":"none"}""")
         assertEquals(1, json(notRecursive.bodyAsText())["files"]!!.jsonArray.size, "without subfolders only the folder's own files")
+    }
+
+    @Test
+    fun `a subfolder the server cannot read is named in the preview and the rest is offered`() = runBlocking {
+        val locked = Files.createDirectory(archive.resolve("Letters/locked"))
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"))
+        try {
+            assumeFalse(Files.isReadable(locked), "this user reads every folder")
+            val shown = send(
+                "editor", HttpMethod.Post, "/api/imports/preview",
+                """{"collection":"$collectionId","serverFolder":{"root":"0","path":"Letters"},"recursive":true,"method":"none"}""",
+            )
+
+            assertEquals(HttpStatusCode.OK, shown.status, shown.bodyAsText())
+            val preview = json(shown.bodyAsText())
+            assertEquals(2, preview["files"]!!.jsonArray.size)
+            assertEquals(
+                listOf("Archive/Letters/locked"),
+                preview["unreadableFolders"]?.jsonArray?.map { it.jsonPrimitive.content },
+            )
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"))
+        }
     }
 
     @Test

@@ -59,7 +59,7 @@ class ImportPreviewServiceTest {
                     if (path.fileName.toString().contains("bad")) null else 1
             },
             selection = selection,
-            enumerate = { paths, recursive, ignore -> enumerateImportSources(paths, recursive, ignore, selection) },
+            enumerate = { paths, recursive, ignore, unreadable -> enumerateImportSources(paths, recursive, ignore, selection, unreadable) },
             ignorePatterns = { IgnorePatterns.NONE },
         )
     }
@@ -136,7 +136,7 @@ class ImportPreviewServiceTest {
                 override fun readablePageCount(path: Path): Int? = 12
             },
             selection = selection,
-            enumerate = { paths, recursive, ignore -> enumerateImportSources(paths, recursive, ignore, selection) },
+            enumerate = { paths, recursive, ignore, unreadable -> enumerateImportSources(paths, recursive, ignore, selection, unreadable) },
             ignorePatterns = { IgnorePatterns.NONE },
         )
     }
@@ -194,7 +194,7 @@ class ImportPreviewServiceTest {
                 override fun readablePageCount(path: Path): Int? = 12
             },
             selection = selection,
-            enumerate = { paths, recursive, ignore -> enumerateImportSources(paths, recursive, ignore, selection) },
+            enumerate = { paths, recursive, ignore, unreadable -> enumerateImportSources(paths, recursive, ignore, selection, unreadable) },
             ignorePatterns = { IgnorePatterns.NONE },
         )
 
@@ -247,7 +247,7 @@ class ImportPreviewServiceTest {
                 override fun pageCount(path: Path): Int? = null
             },
             selection = selection,
-            enumerate = { paths, recursive, ignore -> enumerateImportSources(paths, recursive, ignore, selection) },
+            enumerate = { paths, recursive, ignore, unreadable -> enumerateImportSources(paths, recursive, ignore, selection, unreadable) },
             ignorePatterns = { IgnorePatterns.NONE },
         )
 

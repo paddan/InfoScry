@@ -1,15 +1,15 @@
 package infoscry.jobs
 
-import infoscry.domain.CollectionId
-import infoscry.correction.CandidateCorrector
 import infoscry.chunk.Chunker
 import infoscry.config.AppPaths
+import infoscry.correction.CandidateCorrector
+import infoscry.document.RevisionPublicationService
 import infoscry.domain.Collection
+import infoscry.domain.CollectionId
 import infoscry.domain.CollectionLifecycle
 import infoscry.domain.Document
 import infoscry.domain.DocumentId
 import infoscry.domain.DocumentStatus
-import infoscry.document.RevisionPublicationService
 import infoscry.embedding.DocumentEmbedder
 import infoscry.embedding.EmbeddingException
 import infoscry.embedding.GpuRuntime
@@ -26,18 +26,16 @@ import infoscry.extract.UnitBoundary
 import infoscry.extract.UnsupportedMediaTypeException
 import infoscry.image.ImageExtractionMode
 import infoscry.image.ImageIdentity
-import infoscry.image.ImageWarnings
 import infoscry.image.ImageStage
+import infoscry.image.ImageWarnings
 import infoscry.image.ParentUnit
 import infoscry.image.ParentUnitContext
-import infoscry.ocr.PageImage
-import infoscry.ocr.PageImageRenderer
-import infoscry.ocr.PageStructureStore
-import org.apache.pdfbox.Loader
-import org.apache.pdfbox.io.IOUtils
 import infoscry.ocr.CandidateRevisionPhases
 import infoscry.ocr.ExternalPageAllowanceExceededException
 import infoscry.ocr.OcrSettingsSnapshot
+import infoscry.ocr.PageImage
+import infoscry.ocr.PageImageRenderer
+import infoscry.ocr.PageStructureStore
 import infoscry.search.DocumentRow
 import infoscry.search.SearchIndex
 import infoscry.storage.CollectionNotActiveException
@@ -49,6 +47,10 @@ import infoscry.storage.DocumentStore
 import infoscry.storage.PageApproval
 import infoscry.storage.PublicationPhase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.apache.pdfbox.Loader
+import org.apache.pdfbox.io.IOUtils
 
 /**
  * How one existing managed copy's reading ended.
@@ -129,6 +131,30 @@ internal class DocumentIngest(
         chunker = chunker,
         publication = publication,
     )
+
+    /** The documents being read or waited for, each with how many attempts hold or await its lock. */
+    private val readings = mutableMapOf<DocumentId, Reading>()
+
+    private class Reading {
+        val lock = Mutex()
+        var attempts = 0
+    }
+
+    /**
+     * Runs [block] as the only attempt that reads this document.
+     *
+     * Two jobs can reach one document at once — the same bytes in two imports, or an import of a document that
+     * is being retried — and two readings of it would do the work twice and write over each other. The second
+     * waits here, holding no mutation permit, and has to look at the document again once it is let in.
+     */
+    suspend fun <T> readingAlone(documentId: DocumentId, block: suspend () -> T): T {
+        val reading = synchronized(readings) { readings.getOrPut(documentId, ::Reading).also { it.attempts++ } }
+        try {
+            return reading.lock.withLock { block() }
+        } finally {
+            synchronized(readings) { if (--reading.attempts == 0) readings.remove(documentId) }
+        }
+    }
 
     /**
      * Reads [document]'s bytes at [managedPath] under [settings] and publishes the result.

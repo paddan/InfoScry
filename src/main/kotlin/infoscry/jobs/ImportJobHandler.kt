@@ -250,7 +250,6 @@ class ImportJobHandler internal constructor(
         source: ImportSource,
         stage: JobStage,
     ) {
-        val settings = payload.settings
         // The file's own name, reported before anything is done with it, so a reader watching the import
         // sees which of the selected files the wait belongs to. Only the name: the path it was selected
         // from is the archive's own bookkeeping and never crosses the API boundary.
@@ -270,8 +269,34 @@ class ImportJobHandler internal constructor(
         // The item's stored document is consulted before the source path is: an earlier attempt may have put
         // the bytes in the managed library before the user moved or deleted the file, and that stored copy
         // is what the resume has to read.
-        val attached = attachDocument(job, collection, source, item, stage) ?: return
-        val document = attached.document
+        var current = item
+        while (true) {
+            val attached = attachDocument(job, collection, source, current, stage) ?: return
+            val done = ingest.readingAlone(attached.document.id) {
+                readAttached(job, collection, payload, source, attached, stage)
+            }
+            if (done) return
+            // The attempt this one waited for removed the document it had made. The file starts over from its
+            // own item, which no longer names a document.
+            current = items.find(job.id, source.key) ?: return
+        }
+    }
+
+    /**
+     * Reads the document one file was attached to and records the file's outcome, as the only attempt reading
+     * that document. Returns false when the document disappeared while this attempt waited for its turn.
+     */
+    private suspend fun readAttached(
+        job: Job,
+        collection: Collection,
+        payload: ImportJobPayload,
+        source: ImportSource,
+        attached: Attached,
+        stage: JobStage,
+    ): Boolean {
+        val settings = payload.settings
+        val document = documents.get(attached.document.id)
+            ?: return cancelledSinceRead(job, source, stage)
 
         // Where a deletion and this file interleave once the file's document exists: the bytes are in the
         // managed library and the item names them, and the reading has not begun. The deletion owns the
@@ -292,10 +317,13 @@ class ImportJobHandler internal constructor(
                 code = ImportSourceChangedException.CODE,
                 message = ImportSourceChangedException.MESSAGE,
             )
-            return
+            return true
         }
 
-        val result = ingest.ingest(
+        // Another job finished this document between the attach and this attempt's turn. That reading is this
+        // file's too, exactly as if the document had been finished when the file was attached.
+        val readMeanwhile = document.status in FINISHED_STATUSES && attached.document.status !in FINISHED_STATUSES
+        val result = if (readMeanwhile) IngestResult.Complete else ingest.ingest(
             collection = collection,
             settings = settings,
             document = document,
@@ -354,6 +382,7 @@ class ImportJobHandler internal constructor(
         if (!attached.duplicate && cancelledSinceRead(job, source, stage)) {
             discard(collection.id, document.id)
         }
+        return true
     }
 
     /**
@@ -981,12 +1010,13 @@ internal class ImportSourceChangedException : IllegalStateException(MESSAGE) {
 /** One file selected by an import request, shared with the import preview. */
 internal data class ImportSource(val key: String, val path: Path, val exists: Boolean, val relativePath: String)
 
-/** Stable, duplicate-free enumeration used by both import execution and preview. */
+/** Stable, duplicate-free enumeration used by both import execution and preview; [unreadable] is told each folder left out. */
 internal fun enumerateImportSources(
     sources: List<String>,
     recursive: Boolean,
     ignore: IgnorePatterns,
     selection: ImportSelection,
+    unreadable: (Path) -> Unit = {},
 ): List<ImportSource> {
     val byKey = LinkedHashMap<String, ImportSource>()
     sources.forEach { raw ->
@@ -1005,7 +1035,7 @@ internal fun enumerateImportSources(
 
             Files.isDirectory(given) -> {
                 val root = runCatching { given.toRealPath() }.getOrElse { given.toAbsolutePath().normalize() }
-                selection.walk(root, recursive, ignore).forEach { file ->
+                selection.walk(root, recursive, ignore, unreadable = unreadable).forEach { file ->
                     byKey.putIfAbsent(file.path.toString(), ImportSource(file.path.toString(), file.path, true, file.relativePath))
                 }
             }
