@@ -18,8 +18,8 @@ jbig2Imageio = "3.0.5"
 poi = "6.0.1"
 jsoup = "1.24.1"
 commonsCsv = "1.14.1"
-onnxruntime = "1.22.0"
-djlTokenizers = "0.33.0"
+onnxruntime = "1.32.0"
+djlTokenizers = "0.41.0"
 logback = "1.6.10"
 # Argon2id password hashing (pure Java), for the accounts of the multi-user server.
 bouncycastle = "1.87"
@@ -47,7 +47,7 @@ poi-ooxml = { module = "org.apache.poi:poi-ooxml", version.ref = "poi" }
 poi-scratchpad = { module = "org.apache.poi:poi-scratchpad", version.ref = "poi" }
 jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 commons-csv = { module = "org.apache.commons:commons-csv", version.ref = "commonsCsv" }
-onnxruntime = { module = "com.microsoft.onnxruntime:onnxruntime", version.ref = "onnxruntime" }
+onnxruntime = "1.32.0"
 djl-tokenizers = { module = "ai.djl.huggingface:tokenizers", version.ref = "djlTokenizers" }
 bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
