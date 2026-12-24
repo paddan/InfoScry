@@ -1,8 +1,11 @@
 package infoscry.extract
 
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -40,6 +43,11 @@ class ExternalProcessTest {
     @AfterTest
     fun removeTemporaryDirectory() {
         directory.toFile().deleteRecursively()
+    }
+
+    @Test
+    fun `an exit announced before the exit code is readable still reports the code`() = runBlocking {
+        assertEquals(3, ExternalProcess.awaitExit(EarlyAnnouncedProcess(3)))
     }
 
     // ---- The command is a list, never a shell string -------------------------------------------------
@@ -309,4 +317,30 @@ class ExternalProcessTest {
          */
         const val PROMPT_RETURN_MILLIS: Long = 20_000
     }
+}
+
+/**
+ * A process whose handle reports the exit before the exit code is readable: the window a real process has
+ * between the operating system reaping the child and the `Process` object recording its status.
+ */
+private class EarlyAnnouncedProcess(private val code: Int) : Process() {
+
+    @Volatile
+    private var recorded = false
+
+    override fun toHandle(): ProcessHandle = object : ProcessHandle by ProcessHandle.current() {
+        override fun onExit(): CompletableFuture<ProcessHandle> = CompletableFuture.completedFuture(this)
+    }
+
+    override fun waitFor(): Int {
+        recorded = true
+        return code
+    }
+
+    override fun exitValue(): Int = if (recorded) code else throw IllegalThreadStateException("process has not exited")
+
+    override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+    override fun getInputStream(): InputStream = InputStream.nullInputStream()
+    override fun getErrorStream(): InputStream = InputStream.nullInputStream()
+    override fun destroy() = Unit
 }

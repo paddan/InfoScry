@@ -158,13 +158,14 @@ object ExternalProcess {
     /**
      * Suspends until the process exits.
      *
-     * The wait is the process handle's own completion notification rather than a loop over `isAlive`,
-     * because the notification is both precise and cancellable: a cancelled attempt stops waiting at once
-     * and the `finally` above stops the process, instead of this call holding a thread until the tool
-     * decides to finish.
+     * The wait is the process's own completion notification rather than a loop over `isAlive`, because the
+     * notification is both precise and cancellable: a cancelled attempt stops waiting at once and the
+     * `finally` above stops the process, instead of this call holding a thread until the tool decides to
+     * finish. It is `Process.onExit` and not `ProcessHandle.onExit`: the handle can announce the exit before
+     * the `Process` has recorded its status, and `exitValue` then throws for a tool that succeeded.
      */
-    private suspend fun awaitExit(process: Process): Int {
-        process.toHandle().onExit().await()
+    internal suspend fun awaitExit(process: Process): Int {
+        process.onExit().await()
         return process.exitValue()
     }
 
