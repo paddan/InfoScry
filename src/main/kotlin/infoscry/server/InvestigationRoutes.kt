@@ -35,7 +35,10 @@ import io.ktor.server.routing.post
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -492,26 +495,34 @@ private suspend fun ApplicationCall.streamInvestigation(
     onFinished: (suspend (conversationId: String) -> Unit)? = null,
 ) {
     respondOutputStream(ContentType.Text.EventStream, HttpStatusCode.OK) {
-        val job = coroutineContext[Job]
-            ?: error("an investigation turn needs a coroutine Job to be cancellable")
         var registeredId: String? = reservedId
-        try {
-            service.investigate(request).collect { event ->
-                if (event is InvestigateEvent.Started) {
-                    if (registeredId == null) {
-                        check(activeTurnIds.add(event.conversationId)) { "an investigation turn is already running" }
+        // The turn runs in a child job, so `cancel` stops the turn without cancelling the response: a
+        // cancelled response is aborted, and the reader would see a broken connection instead of an end.
+        val cancelled = coroutineScope {
+            val turn = launch {
+                val job = coroutineContext.job
+                try {
+                    service.investigate(request).collect { event ->
+                        if (event is InvestigateEvent.Started) {
+                            if (registeredId == null) {
+                                check(activeTurnIds.add(event.conversationId)) { "an investigation turn is already running" }
+                            }
+                            registeredId = event.conversationId
+                            runningTurns[event.conversationId] = job
+                        }
+                        write("data: ${ApiJson.encodeToString(event.toWire(documentTitle))}\n\n".toByteArray(StandardCharsets.UTF_8)); flush()
                     }
-                    registeredId = event.conversationId
-                    runningTurns[event.conversationId] = job
+                } finally {
+                    registeredId?.let {
+                        runningTurns.remove(it, job)
+                        activeTurnIds.remove(it)
+                    }
                 }
-                write("data: ${ApiJson.encodeToString(event.toWire(documentTitle))}\n\n".toByteArray(StandardCharsets.UTF_8)); flush()
             }
-        } finally {
-            registeredId?.let {
-                runningTurns.remove(it, job)
-                activeTurnIds.remove(it)
-            }
+            turn.join()
+            turn.isCancelled
         }
+        if (cancelled) return@respondOutputStream
         // The turn's events are already flushed, so the reader never waits on the title; the stream
         // stays open until the title exists, which is what makes it appear on the next list read.
         val finishedId = registeredId

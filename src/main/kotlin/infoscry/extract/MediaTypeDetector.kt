@@ -8,6 +8,7 @@ import org.apache.poi.poifs.filesystem.POIFSFileSystem
 import org.apache.tika.detect.DefaultDetector
 import org.apache.tika.io.TikaInputStream
 import org.apache.tika.metadata.Metadata
+import org.apache.tika.parser.ParseContext
 
 /** The media type InfoScry read from a document's bytes. */
 @JvmInline
@@ -39,7 +40,7 @@ class MediaTypeDetector(private val detector: DefaultDetector = DefaultDetector(
         }
         val filename = path.fileName?.toString().orEmpty()
         TikaInputStream.get(path).use { stream ->
-            val detected = detector.detect(stream, Metadata()).toString()
+            val detected = detector.detect(stream, Metadata(), ParseContext()).toString()
             val container = narrowContainer(detected, path)
             val named = narrowTextContainer(container, filename)
             return DetectedMediaType(narrowUnknownBinary(named, filename))
